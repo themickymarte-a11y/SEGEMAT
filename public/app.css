@@ -243,3 +243,6 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .activity .item { cursor: default; }
 .activity .item .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
 .install-tip { display: flex; gap: 10px; align-items: center; }
+
+.nav a .count { margin-left: auto; background: var(--red); color: #fff; font-size: .72rem; font-weight: 700; min-width: 20px; height: 20px; border-radius: 10px; display: grid; place-items: center; padding: 0 6px; }
+.bottom-nav a .count { position: absolute; top: 0; left: 55%; background: var(--red); color: #fff; font-size: .62rem; font-weight: 700; min-width: 17px; height: 17px; border-radius: 9px; display: grid; place-items: center; padding: 0 4px; }

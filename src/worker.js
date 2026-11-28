@@ -1,7 +1,7 @@
 // SEGEMAT · API en Cloudflare Workers + D1
 // Las páginas (carpeta /public) se sirven como assets estáticos; aquí solo vive /api/*.
 
-import { SCHEMA } from './schema.js';
+import { SCHEMA, UPGRADES } from './schema.js';
 
 const SESSION_DAYS = 30;
 
@@ -10,7 +10,12 @@ let schemaReady = null;
 function ensureSchema(env) {
   if (!schemaReady) {
     const stmts = SCHEMA.split(';').map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s));
-    schemaReady = env.DB.batch(stmts).catch((e) => { schemaReady = null; throw e; });
+    schemaReady = env.DB.batch(stmts)
+      .then(async () => {
+        // Columnas agregadas después de la primera versión (fallan sin problema si ya existen)
+        for (const sql of UPGRADES) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
+      })
+      .catch((e) => { schemaReady = null; throw e; });
   }
   return schemaReady;
 }
@@ -41,6 +46,7 @@ async function hashPassword(password, saltB64) {
 }
 async function verifyPassword(password, stored) {
   const [, , salt, hash] = String(stored).split('$');
+  if (!salt || !hash) return false; // usuario invitado que aún no ha creado su clave
   const again = await hashPassword(password, salt);
   const a = again.split('$')[3];
   if (a.length !== hash.length) return false;
@@ -130,7 +136,7 @@ const TABLES = {
   },
   maintenances: {
     label: 'mantenimiento',
-    fields: { client_id: (v) => (v ? num(v) : null), title: str, notes: str, due_date: str, every_months: (v) => Math.max(0, Math.round(num(v))), status: str },
+    fields: { client_id: (v) => (v ? num(v) : null), title: str, notes: str, due_date: str, every_months: (v) => Math.max(0, Math.round(num(v))), status: str, notified_at: str },
     required: ['title', 'due_date'],
     order: "CASE status WHEN 'pendiente' THEN 0 ELSE 1 END, due_date",
     owner: true,
@@ -179,6 +185,7 @@ async function crud(req, env, user, table, id) {
     if (!keys.length) return err('Nada que actualizar');
     const before = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
     if (!before) return err('No encontrado', 404);
+    if (table === 'maintenances' && data.due_date && data.due_date !== before.due_date && data.notified_at === undefined) { data.notified_at = null; keys.push('notified_at'); }
     await env.DB.prepare(
       `UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`
     ).bind(...keys.map((k) => data[k]), id).run();
@@ -436,42 +443,60 @@ async function dashboard(env) {
 }
 
 // ---------- ajustes y usuarios ----------
-const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message'];
+const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message'];
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
   const s = {
     company_name: 'SEGEMAT S.R.L.', company_rnc: '', company_phone: '', company_email: '', company_address: '',
     tax_rate: '18', invoice_footer: 'Gracias por preferirnos.',
     offer_message: '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:',
+    alert_days: '7',
+    maint_message: 'Hola {cliente}, le saluda {empresa}. Le recordamos que ya le toca el mantenimiento de "{servicio}" ({fecha}). ¿Le agendamos la visita?',
   };
   for (const r of results) s[r.key] = r.value;
   return s;
 }
 
-async function users(req, env, user, id) {
+async function users(req, env, user, id, action) {
   if (user.role !== 'admin') return err('Solo un administrador puede gestionar usuarios', 403);
   if (req.method === 'GET') {
-    const { results } = await env.DB.prepare('SELECT id, username, name, role, active, created_at FROM users ORDER BY name').all();
+    const { results } = await env.DB.prepare(
+      `SELECT id, username, name, phone, role, active, created_at, password_hash != '!' AS has_password FROM users ORDER BY name`
+    ).all();
     return json(results);
+  }
+  // Nuevo enlace de acceso (para invitar o para que cree una clave nueva)
+  if (req.method === 'POST' && id && action === 'invite') {
+    const target = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(id).first();
+    if (!target) return err('No encontrado', 404);
+    const token = randomToken(20);
+    await env.DB.prepare(`UPDATE users SET invite_token = ?, invite_expires = datetime('now', '+7 days') WHERE id = ?`).bind(token, id).run();
+    await logActivity(env, user, 'generó enlace de acceso', 'usuario', id, target.username);
+    return json({ invite_token: token });
   }
   const body = await req.json().catch(() => ({}));
   const role = body.role === 'admin' ? 'admin' : 'empleado';
   if (req.method === 'POST') {
     const username = str(body.username, 60)?.toLowerCase();
-    if (!username || !str(body.name) || !body.password || String(body.password).length < 6) return err('Usuario, nombre y una clave de al menos 6 caracteres son obligatorios');
+    if (!username || !/^[a-z0-9._-]{2,40}$/.test(username)) return err('El usuario debe tener solo letras, números, punto o guion (sin espacios)');
+    if (!str(body.name)) return err('Escribe el nombre');
+    if (body.password && String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
     const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
     if (exists) return err('Ese usuario ya existe');
-    const res = await env.DB.prepare('INSERT INTO users (username, name, password_hash, role) VALUES (?,?,?,?) RETURNING id')
-      .bind(username, str(body.name), await hashPassword(String(body.password)), role).first();
+    const token = randomToken(20);
+    const res = await env.DB.prepare(
+      `INSERT INTO users (username, name, phone, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
+    ).bind(username, str(body.name), str(body.phone, 40), body.password ? await hashPassword(String(body.password)) : '!', role, token).first();
     await logActivity(env, user, 'creó', 'usuario', res.id, `${username} (${role})`);
-    return json({ id: res.id }, 201);
+    return json({ id: res.id, invite_token: token }, 201);
   }
   if (req.method === 'PUT' && id) {
     const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
     if (!target) return err('No encontrado', 404);
     const active = body.active === false || body.active === 0 ? 0 : 1;
     if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
-    await env.DB.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').bind(str(body.name) || target.name, role, active, id).run();
+    await env.DB.prepare('UPDATE users SET name = ?, phone = ?, role = ?, active = ? WHERE id = ?')
+      .bind(str(body.name) || target.name, body.phone !== undefined ? str(body.phone, 40) : target.phone, role, active, id).run();
     if (body.password) {
       if (String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
       await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(String(body.password)), id).run();
@@ -519,6 +544,19 @@ async function api(req, env) {
     await logActivity(env, { id: res.id, name: str(body.name) }, 'configuró', 'app', null, 'Primer administrador creado');
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
+  if (resource === 'invite' && id) {
+    const u = await env.DB.prepare(`SELECT id, name, username, active FROM users WHERE invite_token = ? AND invite_expires > datetime('now')`).bind(id).first();
+    if (!u || !u.active) return err('Este enlace ya se usó o venció. Pide uno nuevo al administrador.', 404);
+    if (req.method === 'GET') return json({ name: u.name, username: u.username });
+    const body = await req.json();
+    if (!body.password || String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
+    await env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = NULL, invite_expires = NULL WHERE id = ?')
+      .bind(await hashPassword(String(body.password)), u.id).run();
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id).run();
+    const token = await createSession(env, u.id);
+    await logActivity(env, u, 'creó su clave y entró', null, u.id, null);
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  }
   if (resource === 'login' && req.method === 'POST') {
     const body = await req.json();
     const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(String(body.username || '').trim().toLowerCase()).first();
@@ -562,7 +600,7 @@ async function api(req, env) {
         return json({ ok: true });
       }
     case 'users':
-      return users(req, env, user, id);
+      return users(req, env, user, id, action);
     case 'dashboard':
       return dashboard(env);
     case 'stats':

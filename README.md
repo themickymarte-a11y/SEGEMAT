@@ -11,9 +11,11 @@ Funciona en el navegador, y se puede **instalar** en la computadora y en el celu
 - **Clientes** con su **pin en el mapa** (tocando el mapa, con la ubicación del celular o pegando un enlace de Google Maps), botones de WhatsApp, llamar y "cómo llegar", y su historial.
 - **Servicios**: catálogo con precio normal, costo estimado y **precio de oferta** con fecha límite. Botón para **enviar ofertas por WhatsApp**.
 - **Inventario**: costo, precio, existencia y aviso de mínimo. Al facturar materiales se descuentan solos (y vuelven si la factura se anula o se borra).
-- **Mantenimientos**: fechas por cliente, repetición cada N meses (al marcar uno como hecho se programa el siguiente) y recordatorio por WhatsApp.
-- **Ganancias**: semana, mes, mes pasado, año o fechas a elegir. Ganancia neta = facturado sin ITBIS − costos − gastos. Gráfico por semanas o por meses, y servicios más vendidos. Registro de **gastos**.
-- **Usuarios**: cada persona entra con su usuario y clave. Roles *administrador* y *empleado*.
+- **Mantenimientos**: "Lo hice hoy" (y la app avisa en 1, 2, 3, 6 o 12 meses) o "Programar una fecha". Se puede crear el cliente ahí mismo.
+- **Alertas**: clientes a los que ya les toca mantenimiento, con botón para avisarles por WhatsApp. El mensaje y los días de anticipación se cambian en Ajustes.
+- **Ganancias**: semana, mes, mes pasado, año o fechas a elegir. Ganancia neta = facturado sin ITBIS − costos − gastos. Gráfico por semanas o por meses, y servicios más vendidos. 
+- **Gastos**: registro de todos los gastos por categoría, para ver la ganancia real (ganancia de los trabajos − gastos).
+- **Usuarios** con teléfono: al crearlos se les envía por WhatsApp un enlace para que creen su propia clave (dura 7 días; sirve también si olvidan la clave). Roles *administrador* y *empleado*.
 - **Actividad**: queda guardado quién hizo qué y cuándo.
 - **Modo claro, oscuro o automático**.
 

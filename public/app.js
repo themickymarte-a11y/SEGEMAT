@@ -29,7 +29,8 @@
     if (d.length === 10 && /^(809|829|849)/.test(d)) d = '1' + d;
     return d;
   }
-  const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;
+  const fixDots = (t) => String(t).replace(/\.\.(?=\s|$)/g, '.');
+  const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(fixDots(text))}`;
   const mapsLink = (c) => c.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || c.name)}`;
 
   async function api(path, opts = {}) {
@@ -68,6 +69,8 @@
     log: '<path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+    wallet: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2M7 6V4h10v2"/>',
+    bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -212,6 +215,8 @@
 
   // ================= autenticación =================
   async function boot() {
+    const inv = location.hash.match(/^#\/bienvenida\/([a-f0-9]+)/);
+    if (inv) return renderInvite(inv[1]);
     try {
       const me = await api('me', { noAuthRedirect: true });
       state.user = me.user; state.settings = me.settings;
@@ -258,8 +263,10 @@
     ['mapa', 'Mapa', 'map'],
     ['servicios', 'Servicios', 'tool'],
     ['inventario', 'Inventario', 'box'],
+    ['alertas', 'Alertas', 'bell'],
     ['mantenimientos', 'Mantenimientos', 'cal'],
     ['ganancias', 'Ganancias', 'chart'],
+    ['gastos', 'Gastos', 'wallet'],
     'sep',
     ['actividad', 'Actividad', 'log'],
     ['usuarios', 'Usuarios', 'shield', true],
@@ -291,7 +298,7 @@
           <a href="#/inicio" data-route="inicio">${icon('home')}Inicio</a>
           <a href="#/facturas" data-route="facturas">${icon('invoice')}Facturas</a>
           <a href="#/clientes" data-route="clientes">${icon('users')}Clientes</a>
-          <a href="#/servicios" data-route="servicios">${icon('tool')}Servicios</a>
+          <a href="#/alertas" data-route="alertas" style="position:relative">${icon('bell')}Alertas</a>
           <button data-menu>${icon('more')}Más</button>
         </nav>
       </div>`;
@@ -303,6 +310,7 @@
     $$('[data-menu]').forEach((b) => (b.onclick = openMenu));
     $$('.sidebar a').forEach((a) => a.addEventListener('click', closeMenu));
     route();
+    updateAlertBadge();
   }
   function openMenu() {
     $('.sidebar').classList.add('open');
@@ -343,7 +351,7 @@
         <div class="card kpi"><div class="label">Clientes · Servicios · Productos</div><div class="value">${d.counts.clients} · ${d.counts.services} · ${d.counts.products}</div></div>
       </div>
       <div class="grid two">
-        <div class="card"><div class="card-head"><h2>Mantenimientos próximos</h2><a href="#/mantenimientos" class="small">Ver todos</a></div>
+        <div class="card"><div class="card-head"><h2>Mantenimientos próximos</h2><a href="#/alertas" class="small">Ver alertas</a></div>
           <div class="list">${d.maintenances.length ? d.maintenances.map((m) => `
             <a class="item" href="#/mantenimientos" style="color:inherit;text-decoration:none"><div class="main"><div class="title">${esc(m.title)}</div><div class="sub">${esc(m.client_name || 'Sin cliente')}</div></div>
             <div class="end"><span class="badge ${m.due_date < today() ? 'vencido' : 'pendiente'}">${m.due_date < today() ? 'Vencido' : dateFmt(m.due_date)}</span></div></a>`).join('') : '<div class="empty">Nada en los próximos 14 días.</div>'}</div></div>
@@ -956,44 +964,148 @@
 
   async function maintEditor(m) {
     const clients = await load('clients');
+    const isNew = !m.id;
     const buttons = [];
     if (m.id) {
       buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
         if (!(await confirmBox('¿Eliminar este mantenimiento?'))) return false;
         await api('maintenances/' + m.id, { method: 'DELETE' }); toast('Eliminado'); refresh();
       } });
-      if (m.client_phone) buttons.push({ label: 'Recordar por WhatsApp', icon: 'wa', keepOpen: true, onClick: () => {
-        window.open(waLink(m.client_phone, `Hola ${(m.client_name || '').split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}. Le recordamos que su mantenimiento "${m.title}" está programado para el ${dateFmt(m.due_date)}. ¿Le confirmamos la visita?`), '_blank');
-        api('whatsapp-log', { method: 'POST', body: { entity: 'mantenimiento', entity_id: m.id, detail: `Recordatorio a ${m.client_name}` } }).catch(() => {});
-      } });
+      if (m.client_phone) buttons.push({ label: 'Avisar por WhatsApp', icon: 'wa', keepOpen: true, onClick: () => sendMaintAlert(m) });
     }
     buttons.push('spacer');
     if (m.id && m.status !== 'hecho') buttons.push({ label: 'Marcar hecho', icon: 'check', onClick: async () => {
       await api('maintenances/' + m.id, { method: 'PUT', body: { status: 'hecho' } });
-      toast(m.every_months ? 'Hecho. Se programó el siguiente.' : 'Marcado como hecho'); refresh();
+      toast(m.every_months ? `Hecho. Te avisaré en ${m.every_months} mes(es).` : 'Marcado como hecho'); refresh();
     } });
     buttons.push({
       label: 'Guardar', primary: true, onClick: async (d) => {
         const f = formData(d);
-        if (!f.title.trim() || !f.due_date) throw new Error('Escribe qué mantenimiento es y la fecha');
-        if (m.id) await api('maintenances/' + m.id, { method: 'PUT', body: f }); else await api('maintenances', { method: 'POST', body: { ...f, status: 'pendiente' } });
-        toast('Guardado'); if (location.hash.startsWith('#/mantenimientos')) refresh(); else location.hash = '#/mantenimientos';
+        if (!f.title.trim()) throw new Error('Escribe qué mantenimiento es');
+        if (isNew && f.mode === 'hecho') {
+          const months = +f.every_months || 3;
+          const r = await api('maintenances', { method: 'POST', body: { ...f, every_months: months, due_date: today(), status: 'pendiente' } });
+          await api('maintenances/' + r.id, { method: 'PUT', body: { status: 'hecho' } });
+          toast(`Guardado. La alerta saldrá el ${dateFmt(addMonths(today(), months))}.`);
+        } else {
+          if (!f.due_date) throw new Error('Elige la fecha');
+          if (m.id) await api('maintenances/' + m.id, { method: 'PUT', body: f }); else await api('maintenances', { method: 'POST', body: { ...f, status: 'pendiente' } });
+          toast('Guardado');
+        }
+        if (location.hash.startsWith('#/mantenimientos') || location.hash.startsWith('#/alertas')) refresh(); else location.hash = '#/mantenimientos';
       },
     });
+    const clientOptions = (list, sel) => '<option value="">Sin cliente</option>' + list.map((c) => `<option value="${c.id}" ${String(c.id) === String(sel ?? '') ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
     modal({
       title: m.id ? 'Mantenimiento' : 'Programar mantenimiento',
       body: `<div class="form">
-        ${select('Cliente', 'client_id', [['', 'Sin cliente'], ...clients.map((c) => [c.id, c.name])], m.client_id)}
+        ${isNew ? `<div class="tabs" style="width:100%"><button type="button" data-mode="hecho" class="active" style="flex:1">Lo hice hoy</button><button type="button" data-mode="programar" style="flex:1">Programar una fecha</button></div>
+          <input type="hidden" name="mode" value="hecho">` : ''}
+        <label class="field"><span>Cliente</span><div style="display:flex;gap:6px"><select name="client_id" style="flex:1">${clientOptions(clients, m.client_id)}</select>
+          <button type="button" class="btn icon" data-new-client title="Nuevo cliente" aria-label="Nuevo cliente">${icon('plus')}</button></div></label>
         ${field('¿Qué mantenimiento?', 'title', m.title, 'text', 'required list="maint-types" placeholder="Ej.: Limpieza de aire acondicionado"')}
         ${datalist('maint-types', ['Limpieza de aire acondicionado', 'Revisión eléctrica', 'Revisión de planta eléctrica', 'Revisión de plomería', 'Impermeabilización de techo', 'Pintura', 'Mantenimiento general'])}
-        <div class="row">${field('Fecha', 'due_date', m.due_date || today(), 'date', 'required')}
-          ${select('Repetir', 'every_months', [[0, 'No se repite'], [1, 'Cada mes'], [2, 'Cada 2 meses'], [3, 'Cada 3 meses'], [4, 'Cada 4 meses'], [6, 'Cada 6 meses'], [12, 'Cada año']], m.every_months || 0)}</div>
+        <div class="row">
+          <div data-date-wrap ${isNew ? 'class="hidden"' : ''}>${field('Fecha', 'due_date', m.due_date || today(), 'date')}</div>
+          ${select(isNew ? 'Avisarme para el próximo en' : 'Repetir', 'every_months', [...(isNew ? [] : [[0, 'No se repite']]), [1, '1 mes'], [2, '2 meses'], [3, '3 meses'], [4, '4 meses'], [6, '6 meses'], [12, '1 año']], m.every_months ?? 3)}
+        </div>
+        <p class="small muted" data-hint style="margin:0"></p>
         ${area('Notas', 'notes', m.notes)}
         ${m.status === 'hecho' ? `<p class="small muted">Hecho el ${dateTimeFmt(m.done_at)}</p>` : ''}
       </div>`,
       buttons,
+      onOpen: (d) => {
+        const hint = () => {
+          const mode = $('[name=mode]', d)?.value;
+          const n = +$('[name=every_months]', d).value;
+          $('[data-hint]', d).textContent = mode === 'hecho'
+            ? `Se guarda como hecho hoy y el ${dateFmt(addMonths(today(), n))} te aparecerá en Alertas para avisarle al cliente por WhatsApp.`
+            : (n ? `Cuando lo marques como hecho, se programará el siguiente en ${n} mes(es).` : '');
+        };
+        $$('[data-mode]', d).forEach((b) => (b.onclick = () => {
+          $$('[data-mode]', d).forEach((x) => x.classList.toggle('active', x === b));
+          $('[name=mode]', d).value = b.dataset.mode;
+          $('[data-date-wrap]', d).classList.toggle('hidden', b.dataset.mode === 'hecho');
+          const sel = $('[name=every_months]', d);
+          if (b.dataset.mode === 'programar' && !sel.querySelector('option[value="0"]')) sel.insertAdjacentHTML('afterbegin', '<option value="0">No se repite</option>');
+          hint();
+        }));
+        $('[name=every_months]', d).onchange = hint;
+        $('[data-new-client]', d).onclick = () => clientEditor(null, async (id) => {
+          $('[name=client_id]', d).innerHTML = clientOptions(await load('clients', true), id);
+        });
+        hint();
+      },
     });
   }
+  function addMonths(s, n) { const d = new Date(s + 'T12:00:00'); d.setMonth(d.getMonth() + n); return iso(d); }
+
+  // ================= ALERTAS =================
+  const alertDays = () => +(state.settings.alert_days || 7);
+  function maintAlertText(m) {
+    const tpl = state.settings.maint_message || 'Hola {cliente}, le saluda {empresa}. Le recordamos que ya le toca el mantenimiento de "{servicio}" ({fecha}). ¿Le agendamos la visita?';
+    return tpl.replace(/\{cliente\}/g, (m.client_name || '').split(' ')[0]).replace(/\{empresa\}/g, state.settings.company_name || 'SEGEMAT')
+      .replace(/\{servicio\}/g, m.title).replace(/\{fecha\}/g, dateFmt(m.due_date)).replace(/\s+,/g, ',').replace(/\.\.(?=\s|$)/g, '.');
+  }
+  async function sendMaintAlert(m, after) {
+    if (!m.client_phone) return toast('Este cliente no tiene teléfono. Edítalo en Clientes.', true);
+    modal({
+      title: `Avisar a ${m.client_name}`,
+      body: `<label class="field"><span>Mensaje (lo puedes cambiar)</span><textarea name="msg" style="min-height:150px">${esc(maintAlertText(m))}</textarea></label>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Enviar por WhatsApp', wa: true, icon: 'wa', onClick: async (d) => {
+        window.open(waLink(m.client_phone, $('[name=msg]', d).value), '_blank');
+        await api('maintenances/' + m.id, { method: 'PUT', body: { notified_at: new Date().toISOString().slice(0, 19).replace('T', ' ') } });
+        api('whatsapp-log', { method: 'POST', body: { entity: 'mantenimiento', entity_id: m.id, detail: `Aviso a ${m.client_name}: ${m.title}` } }).catch(() => {});
+        toast('Aviso registrado'); after ? after() : refresh(); updateAlertBadge();
+      } }],
+    });
+  }
+  async function updateAlertBadge() {
+    try {
+      const all = await api('maintenances');
+      const limit = addDays(today(), alertDays());
+      const n = all.filter((m) => m.status !== 'hecho' && m.due_date <= limit && !m.notified_at).length;
+      $$('[data-route="alertas"]').forEach((a) => {
+        let b = a.querySelector('.count');
+        if (!n) { if (b) b.parentNode.removeChild(b); return; }
+        if (!b) { b = document.createElement('span'); b.className = 'count'; a.appendChild(b); }
+        b.textContent = n;
+      });
+    } catch (e) {}
+  }
+  PAGES.alertas = async (main) => {
+    const all = await api('maintenances');
+    const t = today(), limit = addDays(t, alertDays());
+    const pend = all.filter((m) => m.status !== 'hecho');
+    const toSend = pend.filter((m) => m.due_date <= limit && !m.notified_at).sort((a, b) => a.due_date.localeCompare(b.due_date));
+    const sent = pend.filter((m) => m.notified_at).sort((a, b) => b.notified_at.localeCompare(a.notified_at));
+    const upcoming = pend.filter((m) => m.due_date > limit).sort((a, b) => a.due_date.localeCompare(b.due_date)).slice(0, 15);
+    const row = (m, actions) => `
+      <div class="item" data-id="${m.id}"><div class="main"><div class="title">${esc(m.client_name || 'Sin cliente')}</div>
+        <div class="sub">${esc(m.title)} · ${m.due_date < t ? 'venció el ' : ''}${dateFmt(m.due_date)}${m.notified_at ? ' · avisado el ' + dateTimeFmt(m.notified_at) : ''}</div></div>
+        <div class="end" style="display:flex;gap:6px;align-items:center">${actions}</div></div>`;
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Alertas</h1><div class="muted small">Clientes a los que les toca mantenimiento en los próximos ${alertDays()} días</div></div>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Programar</button></div></div>
+      <h3 style="margin:4px 0 8px">Para avisar <span class="muted">(${toSend.length})</span></h3>
+      <div class="card"><div class="list" data-list="send">${toSend.length ? toSend.map((m) => row(m,
+        `${m.due_date < t ? '<span class="badge vencido">Vencido</span>' : '<span class="badge pendiente">Pronto</span>'}
+         <button class="btn wa sm" data-send="${m.id}">${icon('wa')}Avisar</button>`)).join('') : '<div class="empty">No hay clientes por avisar. ¡Todo al día!</div>'}</div></div>
+      ${sent.length ? `<h3 style="margin:18px 0 8px">Ya avisados, falta hacer el trabajo <span class="muted">(${sent.length})</span></h3>
+      <div class="card"><div class="list">${sent.map((m) => row(m, `<button class="btn sm" data-send="${m.id}">${icon('wa')}Otra vez</button><button class="btn sm" data-done="${m.id}">${icon('check')}Hecho</button>`)).join('')}</div></div>` : ''}
+      <h3 style="margin:18px 0 8px">Próximas alertas</h3>
+      <div class="card"><div class="list">${upcoming.length ? upcoming.map((m) => row(m, `<span class="badge neutral">${dateFmt(m.due_date)}</span>`)).join('') : '<div class="empty">Nada programado más adelante.</div>'}</div></div>
+      <p class="small muted">Cuando registras un mantenimiento como "Lo hice hoy", la app crea sola la alerta para dentro de los meses que elijas. El mensaje se cambia en <a href="#/ajustes">Ajustes</a>.</p>`;
+    $('[data-new]', main).onclick = () => maintEditor({});
+    $$('[data-send]', main).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); sendMaintAlert(all.find((m) => m.id === +b.dataset.send)); }));
+    $$('[data-done]', main).forEach((b) => (b.onclick = guard(async (e) => {
+      e.stopPropagation();
+      const m = all.find((x) => x.id === +b.dataset.done);
+      await api('maintenances/' + m.id, { method: 'PUT', body: { status: 'hecho' } });
+      toast(m.every_months ? `Hecho. Nueva alerta en ${m.every_months} mes(es).` : 'Marcado como hecho'); refresh(); updateAlertBadge();
+    })));
+    $$('.item[data-id]', main).forEach((el) => (el.onclick = () => maintEditor(all.find((m) => m.id === +el.dataset.id))));
+  };
 
   // ================= GANANCIAS Y GASTOS =================
   let period = 'mes', chartMode = 'mensual', customFrom = '', customTo = '';
@@ -1036,7 +1148,7 @@
         <div class="card"><div class="card-head"><h2>Servicios más vendidos</h2></div>
           <div class="list">${s.topServices.length ? s.topServices.map((t) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Cantidad: ${+t.qty}</div></div><div class="end num"><b>${money(t.income)}</b></div></div>`).join('') : '<div class="empty">Sin servicios en este período.</div>'}</div></div>
       </div>
-      <h3 style="margin:20px 0 8px">Gastos del período</h3>
+      <h3 style="margin:20px 0 8px;display:flex;justify-content:space-between;align-items:center">Gastos del período <a href="#/gastos" class="small" style="font-weight:500">Ver módulo de gastos</a></h3>
       <div class="card"><div class="list">${exps.length ? exps.map((e) => `
         <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">Sin gastos registrados en este período.</div>'}</div></div>`;
     $$('[data-period]', main).forEach((b) => (b.onclick = () => { period = b.dataset.period; refresh(); }));
@@ -1093,31 +1205,150 @@
         <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo usuario</button></div></div>
       <div class="card"><div class="list">${users.map((u) => `
         <div class="item" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><div class="avatar">${esc(initials(u.name))}</div>
-          <div class="main"><div class="title">${esc(u.name)}</div><div class="sub">@${esc(u.username)}</div></div>
-          <div class="end"><span class="badge ${u.role === 'admin' ? 'pendiente' : 'neutral'}">${u.role === 'admin' ? 'Administrador' : 'Empleado'}</span>${u.active ? '' : '<span class="badge anulada">Desactivado</span>'}</div></div>`).join('')}</div></div>
-      <p class="small muted">Los <b>empleados</b> pueden crear y editar clientes, servicios, materiales, facturas y mantenimientos. Solo los <b>administradores</b> pueden eliminar, cambiar los datos de la empresa y gestionar usuarios.</p>`;
+          <div class="main"><div class="title">${esc(u.name)}</div><div class="sub">@${esc(u.username)}${u.phone ? ' · ' + esc(u.phone) : ''}</div></div>
+          <div class="end"><span class="badge ${u.role === 'admin' ? 'pendiente' : 'neutral'}">${u.role === 'admin' ? 'Administrador' : 'Empleado'}</span>${u.active ? (u.has_password ? '' : '<span class="badge neutral">Invitado</span>') : '<span class="badge anulada">Desactivado</span>'}</div></div>`).join('')}</div></div>
+      <p class="small muted">Al crear un usuario se le envía por WhatsApp un enlace para que entre y cree su propia clave. El enlace dura 7 días y se puede volver a enviar (también sirve si alguien olvida su clave).</p>
+      <p class="small muted">Los <b>empleados</b> pueden crear y editar clientes, servicios, materiales, gastos, facturas y mantenimientos. Solo los <b>administradores</b> pueden eliminar, cambiar los datos de la empresa y gestionar usuarios.</p>`;
     $('[data-new]', main).onclick = () => userEditor(null);
     $$('.item[data-id]', main).forEach((el) => (el.onclick = () => userEditor(users.find((u) => u.id === +el.dataset.id))));
   };
+
+  const inviteUrl = (token) => `${location.origin}/#/bienvenida/${token}`;
+  function inviteMessage(u, token) {
+    return fixDots(`Hola ${u.name.split(" ")[0]}, te creamos tu usuario en la app de ${state.settings.company_name || 'SEGEMAT'}.\n\n` +
+      `Tu usuario es: *${u.username}*\n\nEntra a este enlace para crear tu clave (vale por 7 días):\n${inviteUrl(token)}\n\n` +
+      `Luego puedes instalar la app en tu celular desde el menú del navegador ("Instalar aplicación" o "Agregar a pantalla de inicio").`);
+  }
+  function sendInvite(u, token) {
+    const msg = inviteMessage(u, token);
+    modal({
+      title: `Acceso para ${u.name}`,
+      body: `<p class="small muted" style="margin-top:0">${u.phone ? `Se enviará a <b>${esc(u.phone)}</b>.` : 'Este usuario no tiene teléfono: al abrir WhatsApp elige el contacto.'}</p>
+        <label class="field"><span>Mensaje</span><textarea name="msg" style="min-height:190px">${esc(msg)}</textarea></label>`,
+      buttons: [
+        { label: 'Copiar enlace', icon: 'link', keepOpen: true, onClick: async () => { try { await navigator.clipboard.writeText(inviteUrl(token)); toast('Enlace copiado'); } catch (e) { prompt('Copia este enlace:', inviteUrl(token)); } } },
+        'spacer',
+        { label: 'Enviar por WhatsApp', wa: true, icon: 'wa', onClick: (d) => {
+          const text = $('[name=msg]', d).value;
+          window.open(u.phone ? waLink(u.phone, text) : `https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+          api('whatsapp-log', { method: 'POST', body: { entity: 'usuario', entity_id: u.id, detail: `Enlace de acceso a ${u.name}` } }).catch(() => {});
+        } },
+      ],
+    });
+  }
+
   function userEditor(u) {
+    const buttons = [];
+    if (u) buttons.push({ label: u.has_password ? 'Enviar enlace para nueva clave' : 'Reenviar invitación', icon: 'wa', onClick: async () => {
+      const r = await api(`users/${u.id}/invite`, { method: 'POST' });
+      setTimeout(() => sendInvite(u, r.invite_token), 50);
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, {
+      label: u ? 'Guardar' : 'Crear y enviar acceso', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (u) { await api('users/' + u.id, { method: 'PUT', body: f }); toast('Usuario guardado'); refresh(); return; }
+        if (!f.phone.trim() && !(await confirmBox('No pusiste teléfono. ¿Crear el usuario de todos modos? Podrás elegir el contacto en WhatsApp.', 'Crear'))) return false;
+        const r = await api('users', { method: 'POST', body: f });
+        toast('Usuario creado'); refresh();
+        setTimeout(() => sendInvite({ id: r.id, name: f.name, username: f.username.trim().toLowerCase(), phone: f.phone }, r.invite_token), 120);
+      },
+    });
     modal({
       title: u ? `Editar a ${u.name}` : 'Nuevo usuario',
       body: `<div class="form">
         ${field('Nombre completo', 'name', u?.name, 'text', 'required')}
-        ${u ? `<p class="small muted" style="margin:0">Usuario: <b>@${esc(u.username)}</b></p>` : field('Usuario (para entrar)', 'username', '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
+        ${u ? `<p class="small muted" style="margin:0">Usuario: <b>@${esc(u.username)}</b></p>` : field('Usuario (para entrar, sin espacios)', 'username', '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
+        ${field('Teléfono / WhatsApp', 'phone', u?.phone, 'tel', 'placeholder="809-000-0000"')}
         ${select('Rol', 'role', [['empleado', 'Empleado'], ['admin', 'Administrador']], u?.role || 'empleado')}
-        ${field(u ? 'Nueva clave (déjala vacía para no cambiarla)' : 'Clave (mínimo 6 caracteres)', 'password', '', 'password', 'autocomplete="new-password"')}
+        ${u ? field('Nueva clave (déjala vacía para no cambiarla)', 'password', '', 'password', 'autocomplete="new-password"')
+          : '<p class="small muted" style="margin:0">No hace falta poner clave: al crearlo le envías un enlace por WhatsApp y la persona crea su propia clave.</p>'}
         ${u ? `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Activo (puede entrar)</label>` : ''}
       </div>`,
-      buttons: [{ label: 'Cancelar' }, {
-        label: 'Guardar', primary: true, onClick: async (d) => {
-          const f = formData(d);
-          if (u) await api('users/' + u.id, { method: 'PUT', body: f }); else await api('users', { method: 'POST', body: f });
-          toast('Usuario guardado'); refresh();
-        },
-      }],
+      buttons,
     });
   }
+
+  // Pantalla del enlace de invitación: la persona crea su clave
+  async function renderInvite(token) {
+    document.body.style.background = '#0b0b0c';
+    let info = null, error = '';
+    try { info = await api('invite/' + token, { noAuthRedirect: true }); } catch (e) { error = e.message; }
+    $('#root').innerHTML = `
+      <div class="auth"><form class="box form">
+        <img src="/icons/logo-600.jpg" alt="SEGEMAT S.R.L.">
+        ${info ? `
+          <h2 style="text-align:center">Bienvenido, ${esc(info.name.split(' ')[0])}</h2>
+          <p class="small" style="color:#9b988f;text-align:center;margin:0">Tu usuario es <b style="color:#f0c24b">${esc(info.username)}</b>. Crea tu clave para entrar.</p>
+          <input type="text" name="username" value="${esc(info.username)}" autocomplete="username" hidden>
+          ${field('Tu clave nueva (mínimo 6 caracteres)', 'password', '', 'password', 'required minlength="6" autocomplete="new-password"')}
+          ${field('Repite la clave', 'password2', '', 'password', 'required minlength="6" autocomplete="new-password"')}
+          <button class="btn primary block">Crear clave y entrar</button>` : `
+          <h2 style="text-align:center">Enlace no válido</h2>
+          <p class="small" style="color:#9b988f;text-align:center">${esc(error)}</p>
+          <a class="btn primary block" href="/">Ir a iniciar sesión</a>`}
+      </form></div>`;
+    if (!info) return;
+    $('.auth form').onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const f = formData(e.target);
+      if (f.password !== f.password2) throw new Error('Las dos claves no son iguales');
+      await api('invite/' + token, { method: 'POST', body: { password: f.password }, noAuthRedirect: true });
+      history.replaceState(null, '', '/#/inicio');
+      boot();
+    });
+  }
+
+  // ================= GASTOS =================
+  let expPeriod = 'mes', expCat = '', expFrom = '', expTo = '';
+  function expRange() {
+    const t = new Date(today() + 'T12:00:00');
+    if (expPeriod === 'semana') { const d = new Date(t); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return [iso(d), today()]; }
+    if (expPeriod === 'mes') return [today().slice(0, 8) + '01', today()];
+    if (expPeriod === 'mespasado') { const a = new Date(t.getFullYear(), t.getMonth() - 1, 1, 12), b = new Date(t.getFullYear(), t.getMonth(), 0, 12); return [iso(a), iso(b)]; }
+    if (expPeriod === 'anio') return [today().slice(0, 4) + '-01-01', today()];
+    if (expPeriod === 'todo') return ['0000-01-01', '9999-12-31'];
+    return [expFrom || today().slice(0, 8) + '01', expTo || today()];
+  }
+  PAGES.gastos = async (main) => {
+    const [from, to] = expRange();
+    const [all, s] = await Promise.all([api('expenses'), api(`stats?from=${expPeriod === 'todo' ? '2000-01-01' : from}&to=${expPeriod === 'todo' ? today() : to}`)]);
+    const inPeriod = all.filter((e) => e.date >= from && e.date <= to);
+    const list = inPeriod.filter((e) => !expCat || (e.category || 'Sin categoría') === expCat);
+    const total = inPeriod.reduce((t, e) => t + e.amount, 0);
+    const byCat = {};
+    inPeriod.forEach((e) => { const c = e.category || 'Sin categoría'; byCat[c] = (byCat[c] || 0) + e.amount; });
+    const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const maxCat = Math.max(1, ...cats.map((c) => c[1]));
+    const gross = s.invoices.net - s.invoices.cost;
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Gastos</h1><div class="muted small">${expPeriod === 'todo' ? 'Todos los gastos' : `${dateFmt(from)} – ${dateFmt(to)}`}</div></div>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Registrar gasto</button></div></div>
+      <div class="toolbar"><div class="tabs">${[['semana', 'Esta semana'], ['mes', 'Este mes'], ['mespasado', 'Mes pasado'], ['anio', 'Este año'], ['todo', 'Todo'], ['rango', 'Fechas…']].map(([k, t]) => `<button data-period="${k}" class="${expPeriod === k ? 'active' : ''}">${t}</button>`).join('')}</div>
+        ${expPeriod === 'rango' ? `<input type="date" data-from value="${from}" style="width:auto"><input type="date" data-to value="${to}" style="width:auto">` : ''}</div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Ganancia de los trabajos</div><div class="value">${money(gross)}</div></div>
+        <div class="card kpi"><div class="label">Gastos (${inPeriod.length})</div><div class="value" style="color:var(--red)">− ${money(total)}</div></div>
+        <div class="card kpi"><div class="label">Ganancia real</div><div class="value gold" style="${gross - total < 0 ? 'color:var(--red)' : ''}">${money(gross - total)}</div></div>
+      </div>
+      <p class="small muted" style="margin:-4px 0 14px">Ganancia de los trabajos = facturado sin ITBIS − costo de materiales y servicios. Ganancia real = eso menos todos los gastos.</p>
+      <div class="grid two">
+        <div class="card"><div class="card-head"><h2>Por categoría</h2>${expCat ? '<button class="btn sm ghost" data-allcats>Ver todas</button>' : ''}</div>
+          <div class="list">${cats.length ? cats.map(([c, v]) => `
+            <div class="item" data-cat="${esc(c)}" style="${expCat && expCat !== c ? 'opacity:.45' : ''}"><div class="main"><div class="title">${esc(c)}</div>
+              <div style="height:6px;border-radius:4px;background:var(--surface-2);margin-top:6px"><div style="height:6px;border-radius:4px;width:${(v / maxCat) * 100}%;background:linear-gradient(90deg,var(--gold-2),var(--gold))"></div></div></div>
+              <div class="end num"><b>${money(v)}</b><span class="small muted">${Math.round((v / (total || 1)) * 100)}%</span></div></div>`).join('') : '<div class="empty">Sin gastos en este período.</div>'}</div></div>
+        <div class="card"><div class="card-head"><h2>${expCat ? esc(expCat) : 'Lista de gastos'}</h2></div>
+          <div class="list">${list.length ? list.map((e) => `
+            <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">No hay gastos registrados. Toca "Registrar gasto" para agregar el primero.</div>'}</div></div>
+      </div>`;
+    $$('[data-period]', main).forEach((b) => (b.onclick = () => { expPeriod = b.dataset.period; refresh(); }));
+    const f = $('[data-from]', main), t = $('[data-to]', main);
+    if (f) f.onchange = t.onchange = () => { expFrom = f.value; expTo = t.value; refresh(); };
+    $('[data-new]', main).onclick = () => expenseEditor({});
+    $$('[data-cat]', main).forEach((el) => (el.onclick = () => { expCat = expCat === el.dataset.cat ? '' : el.dataset.cat; refresh(); }));
+    const all2 = $('[data-allcats]', main); if (all2) all2.onclick = () => { expCat = ''; refresh(); };
+    $$('[data-exp]', main).forEach((el) => (el.onclick = () => expenseEditor(all.find((e) => e.id === +el.dataset.exp))));
+  };
 
   // ================= AJUSTES =================
   PAGES.ajustes = async (main) => {
@@ -1143,15 +1374,17 @@
           ${field('Dirección', 'company_address', s.company_address)}
           <div class="row">${field('ITBIS (%)', 'tax_rate', s.tax_rate, 'number', 'min="0" step="0.01"')}${field('Pie de la factura', 'invoice_footer', s.invoice_footer)}</div>
           ${field('Saludo para las ofertas por WhatsApp ({cliente} se cambia por el nombre)', 'offer_message', s.offer_message)}
+          <div class="row">${field('Avisar de mantenimientos con cuántos días de anticipación', 'alert_days', s.alert_days, 'number', 'min="0" max="60"')}</div>
+          ${area('Mensaje de aviso de mantenimiento ({cliente}, {servicio}, {fecha}, {empresa})', 'maint_message', s.maint_message)}
           ${admin ? '<div><button class="btn primary">Guardar datos</button></div>' : ''}
         </form></div>`;
-    if (!admin) $$('[data-company] input', main).forEach((i) => (i.disabled = true));
+    if (!admin) $$('[data-company] input, [data-company] textarea', main).forEach((i) => (i.disabled = true));
     $$('[data-set-theme]', main).forEach((b) => (b.onclick = () => { setTheme(b.dataset.setTheme); $$('[data-set-theme]').forEach((x) => x.classList.toggle('active', x === b)); }));
     $('[data-install-any]', main).onclick = installApp;
     $('[data-pass]', main).onsubmit = guard(async (e) => { e.preventDefault(); await api('me', { method: 'PUT', body: formData(e.target) }); e.target.reset(); toast('Clave cambiada'); });
     $('[data-company]', main).onsubmit = guard(async (e) => {
       e.preventDefault(); await api('settings', { method: 'PUT', body: formData(e.target) });
-      state.settings = await api('settings'); toast('Datos guardados');
+      state.settings = await api('settings'); toast('Datos guardados'); updateAlertBadge();
     });
   };
 

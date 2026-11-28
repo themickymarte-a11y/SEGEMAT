@@ -136,3 +136,11 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at);
 `;
+
+// Cambios a tablas ya creadas (se ignoran si ya están hechos)
+export const UPGRADES = [
+  'ALTER TABLE users ADD COLUMN phone TEXT',
+  'ALTER TABLE users ADD COLUMN invite_token TEXT',
+  'ALTER TABLE users ADD COLUMN invite_expires TEXT',
+  'ALTER TABLE maintenances ADD COLUMN notified_at TEXT',
+];
