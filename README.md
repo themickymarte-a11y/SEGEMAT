@@ -1,0 +1,43 @@
+# SEGEMAT · App de gestión
+
+App para **SEGEMAT S.R.L.** (servicios generales: electricidad, Sheetrock, plomería, pintura, aire acondicionado, mantenimiento).
+
+Funciona en el navegador, y se puede **instalar** en la computadora y en el celular (Android y iPhone).
+
+## Qué hace
+
+- **Inicio**: lo facturado y la ganancia del mes, lo que falta por cobrar, mantenimientos próximos e inventario bajo.
+- **Facturas y cotizaciones**: con servicios del catálogo, materiales del inventario o líneas libres; descuento e ITBIS opcional. Estados: *pendiente*, *cobrada* o *anulada*. Se descargan en **PDF** con el logo, o se envían por **WhatsApp** (en el celular se comparte el PDF directamente; en la computadora se abre WhatsApp con el mensaje y un enlace para que el cliente vea y descargue la factura). Una cotización se convierte en factura con un clic.
+- **Clientes** con su **pin en el mapa** (tocando el mapa, con la ubicación del celular o pegando un enlace de Google Maps), botones de WhatsApp, llamar y "cómo llegar", y su historial.
+- **Servicios**: catálogo con precio normal, costo estimado y **precio de oferta** con fecha límite. Botón para **enviar ofertas por WhatsApp**.
+- **Inventario**: costo, precio, existencia y aviso de mínimo. Al facturar materiales se descuentan solos (y vuelven si la factura se anula o se borra).
+- **Mantenimientos**: fechas por cliente, repetición cada N meses (al marcar uno como hecho se programa el siguiente) y recordatorio por WhatsApp.
+- **Ganancias**: semana, mes, mes pasado, año o fechas a elegir. Ganancia neta = facturado sin ITBIS − costos − gastos. Gráfico por semanas o por meses, y servicios más vendidos. Registro de **gastos**.
+- **Usuarios**: cada persona entra con su usuario y clave. Roles *administrador* y *empleado*.
+- **Actividad**: queda guardado quién hizo qué y cuándo.
+- **Modo claro, oscuro o automático**.
+
+## Cómo está hecha
+
+- Cloudflare Workers (`src/worker.js`) + base de datos D1. Las tablas se crean solas la primera vez (`src/schema.js`), no hay que correr nada.
+- La pantalla es HTML, CSS y JavaScript sin compilar (`public/`). Mapas con Leaflet + OpenStreetMap y PDF con jsPDF (incluidos en `public/vendor/`).
+- No hay claves ni secretos en el repositorio. Las claves de los usuarios se guardan cifradas (PBKDF2).
+
+## Publicar en Cloudflare (una sola vez)
+
+1. Entra a <https://dash.cloudflare.com> con la cuenta de SEGEMAT.
+2. En el menú de la izquierda: **Compute (Workers) → Workers & Pages** y pulsa **Create**.
+3. Elige **Import a repository** (Importar un repositorio). Si lo pide, conecta GitHub y da acceso al repositorio **segemat**.
+4. Selecciona **segemat** y pulsa **Deploy** sin cambiar nada. Cloudflare crea la base de datos sola.
+5. Al terminar te da un enlace como `https://segemat.<tu-cuenta>.workers.dev`. Ábrelo: la primera vez pide crear el **administrador** (nombre, usuario y clave).
+
+Después de eso, cada cambio que se suba a la rama principal en GitHub se publica solo.
+
+## Probar en la computadora (para programadores)
+
+```sh
+npm install
+npx wrangler dev
+```
+
+Abre <http://localhost:8787>.

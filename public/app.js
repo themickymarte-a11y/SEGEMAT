@@ -1,0 +1,1159 @@
+/* SEGEMAT · aplicación (sin compilación, JavaScript puro) */
+(() => {
+  'use strict';
+
+  // ================= utilidades =================
+  const $ = (sel, el = document) => el.querySelector(sel);
+  const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = (n) => 'RD$ ' + Number(n || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const moneyShort = (n) => {
+    const a = Math.abs(n);
+    const s = a >= 1e6 ? (a / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k' : Math.round(a);
+    return (n < 0 ? '-' : '') + s;
+  };
+  const iso = (d) => { const z = new Date(d); z.setMinutes(z.getMinutes() - z.getTimezoneOffset()); return z.toISOString().slice(0, 10); };
+  const today = () => iso(new Date());
+  const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d); };
+  const dateFmt = (d) => d ? new Date(String(d).slice(0, 10) + 'T12:00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const dateTimeFmt = (d) => d ? new Date(String(d).replace(' ', 'T') + 'Z').toLocaleString('es-DO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  const initials = (n) => String(n || '?').split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+  const debounce = (fn, ms = 200) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+  const offerActive = (s) => s.offer_price !== null && s.offer_price !== undefined && s.offer_price !== '' && (!s.offer_until || s.offer_until >= today());
+  const effectivePrice = (s) => (offerActive(s) ? Number(s.offer_price) : Number(s.price));
+
+  // Teléfono → formato internacional para WhatsApp (República Dominicana por defecto)
+  function waPhone(p) {
+    let d = String(p || '').replace(/\D/g, '');
+    if (!d) return '';
+    if (d.length === 10 && /^(809|829|849)/.test(d)) d = '1' + d;
+    return d;
+  }
+  const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;
+  const mapsLink = (c) => c.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || c.name)}`;
+
+  async function api(path, opts = {}) {
+    const res = await fetch('/api/' + path, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'content-type': 'application/json' } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: 'same-origin',
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (res.status === 401 && !opts.noAuthRedirect) { state.user = null; renderAuth(); throw new Error('Sesión cerrada'); }
+    if (!res.ok) throw new Error(data?.error || 'Error de conexión');
+    return data;
+  }
+
+  function toast(msg, isErr) {
+    const t = document.createElement('div');
+    t.className = 'toast' + (isErr ? ' err' : '');
+    t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2800);
+  }
+  const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { if (e.message !== 'Sesión cerrada') toast(e.message, true); } };
+
+  // ================= iconos =================
+  const I = {
+    home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+    invoice: '<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/>',
+    users: '<circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M17 3.5a4 4 0 0 1 0 8M22 21c0-3-1.5-5-4-5.7"/>',
+    tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.5 2.5-2.3-.7-.7-2.3z"/>',
+    box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+    cal: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/>',
+    map: '<path d="M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
+    log: '<path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/>',
+    wa: '<path d="M3 21l1.6-4.7A8.5 8.5 0 1 1 8 19.6z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1.2-1.4-1.8-1-1 .8c-1-.4-1.9-1.3-2.3-2.3l.8-1-1-1.8z"/>',
+    pdf: '<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M12 11v6M9 14l3 3 3-3"/>',
+    phone: '<path d="M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 3 5a2 2 0 0 1 2-2z"/>',
+    nav: '<path d="M3 11 21 3l-8 18-2-8z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+    auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
+    out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+    more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+    edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    tag: '<path d="M20 12 12 20 3 11V3h8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+    download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+    locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/>',
+  };
+  const icon = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n] || ''}</svg>`;
+
+  // ================= estado =================
+  const state = { user: null, settings: {}, cache: {} };
+  const isAdmin = () => state.user?.role === 'admin';
+  async function load(name, force) {
+    if (!force && state.cache[name]) return state.cache[name];
+    state.cache[name] = await api(name);
+    return state.cache[name];
+  }
+  const invalidate = (...names) => names.forEach((n) => delete state.cache[n]);
+
+  const SERVICE_CATEGORIES = ['Electricidad', 'Plomería', 'Sheetrock (paneles de yeso)', 'Pintura', 'Aire acondicionado', 'Albañilería', 'Herrería', 'Carpintería', 'Impermeabilización', 'Mantenimiento general', 'Limpieza'];
+  const EXPENSE_CATEGORIES = ['Materiales', 'Combustible', 'Transporte', 'Sueldos', 'Herramientas', 'Alquiler', 'Servicios (luz, agua, internet)', 'Publicidad', 'Otros'];
+
+  // ================= tema e instalación =================
+  const THEMES = ['auto', 'light', 'dark'];
+  const themeName = { auto: 'Automático', light: 'Claro', dark: 'Oscuro' };
+  function currentTheme() { try { return localStorage.getItem('theme') || 'auto'; } catch (e) { return 'auto'; } }
+  function setTheme(t) {
+    try { t === 'auto' ? localStorage.removeItem('theme') : localStorage.setItem('theme', t); } catch (e) {}
+    if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+    $$('[data-theme-btn]').forEach((b) => (b.innerHTML = themeBtnInner()));
+  }
+  const themeBtnInner = () => { const t = currentTheme(); return `${icon(t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'auto')}<span>Tema: ${themeName[t]}</span>`; };
+  const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % 3]);
+
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; $$('[data-install]').forEach((b) => b.classList.remove('hidden')); });
+  async function installApp() {
+    if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; $$('[data-install]').forEach((b) => b.classList.add('hidden')); return; }
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    modal({
+      title: 'Instalar la app',
+      body: ios
+        ? '<p>En el iPhone o iPad, abre esta página en <b>Safari</b>, toca el botón <b>Compartir</b> (el cuadro con la flecha hacia arriba) y elige <b>"Agregar a pantalla de inicio"</b>.</p>'
+        : '<p>En Android abre el menú de Chrome (los tres puntos) y toca <b>"Instalar aplicación"</b> o <b>"Agregar a pantalla principal"</b>.</p><p>En la computadora, en Chrome o Edge, haz clic en el ícono de instalar que aparece a la derecha de la barra de direcciones.</p>',
+      buttons: [{ label: 'Entendido', primary: true }],
+    });
+  }
+  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+
+  // ================= diálogos =================
+  function modal({ title, body, buttons = [], wide, onOpen }) {
+    const d = document.createElement('dialog');
+    if (wide) d.className = 'wide';
+    d.innerHTML = `
+      <div class="dlg-head"><h2>${esc(title)}</h2><button class="btn ghost icon" data-close aria-label="Cerrar">${icon('x')}</button></div>
+      <div class="dlg-body">${body}</div>
+      ${buttons.length ? `<div class="dlg-foot">${buttons.map((b, i) => b === 'spacer' ? '<span class="spacer"></span>' :
+        `<button class="btn ${b.primary ? 'primary' : ''} ${b.danger ? 'danger' : ''} ${b.wa ? 'wa' : ''}" data-i="${i}">${b.icon ? icon(b.icon) : ''}${esc(b.label)}</button>`).join('')}</div>` : ''}`;
+    document.body.appendChild(d);
+    const close = () => { d.close(); d.remove(); };
+    d.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+    $('[data-close]', d).onclick = close;
+    $$('[data-i]', d).forEach((btn) => {
+      btn.onclick = async () => {
+        const b = buttons[+btn.dataset.i];
+        if (!b.onClick) return close();
+        btn.disabled = true;
+        try { const r = await b.onClick(d, close); if (r !== false && !b.keepOpen) close(); }
+        catch (e) { if (e.message !== 'Sesión cerrada') toast(e.message, true); }
+        finally { btn.disabled = false; }
+      };
+    });
+    d.showModal();
+    onOpen && onOpen(d, close);
+    return { el: d, close };
+  }
+  function closeAllDialogs() {
+    for (const d of $$('dialog')) { d.close(); d.parentNode && d.parentNode.removeChild(d); }
+  }
+  const confirmBox = (text, label = 'Eliminar') => new Promise((resolve) => {
+    let done = false;
+    const m = modal({
+      title: 'Confirmar', body: `<p>${esc(text)}</p>`,
+      buttons: [{ label: 'Cancelar', onClick: () => { done = true; resolve(false); } }, { label, danger: true, primary: false, onClick: () => { done = true; resolve(true); } }],
+    });
+    m.el.addEventListener('close', () => { if (!done) resolve(false); });
+  });
+  const formData = (el) => {
+    const o = {};
+    $$('[name]', el).forEach((f) => { o[f.name] = f.type === 'checkbox' ? f.checked : f.value; });
+    return o;
+  };
+  const field = (label, name, value = '', type = 'text', extra = '') =>
+    `<label class="field"><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(value ?? '')}" ${extra}></label>`;
+  const area = (label, name, value = '') => `<label class="field"><span>${esc(label)}</span><textarea name="${name}">${esc(value ?? '')}</textarea></label>`;
+  const select = (label, name, options, value) =>
+    `<label class="field"><span>${esc(label)}</span><select name="${name}">${options.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  const datalist = (id, items) => `<datalist id="${id}">${items.map((i) => `<option value="${esc(i)}">`).join('')}</datalist>`;
+
+  // ================= mapas (Leaflet bajo demanda) =================
+  let leafletReady = null;
+  function loadLeaflet() {
+    if (leafletReady) return leafletReady;
+    leafletReady = new Promise((res, rej) => {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet'; css.href = '/vendor/leaflet/leaflet.css';
+      document.head.appendChild(css);
+      const s = document.createElement('script');
+      s.src = '/vendor/leaflet/leaflet.js';
+      s.onload = () => res(window.L); s.onerror = () => { leafletReady = null; rej(new Error('No se pudo cargar el mapa (¿sin internet?)')); };
+      document.head.appendChild(s);
+    });
+    return leafletReady;
+  }
+  const DR_CENTER = [18.73, -70.16];
+  async function makeMap(el, center, zoom) {
+    const L = await loadLeaflet();
+    const map = L.map(el, { zoomControl: true }).setView(center || DR_CENTER, zoom || 8);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    setTimeout(() => map.invalidateSize(), 150);
+    return map;
+  }
+  const pinIcon = () => window.L.divIcon({ className: '', html: '<div class="pin"></div>', iconSize: [28, 28], iconAnchor: [14, 28], popupAnchor: [0, -26] });
+  function parseCoords(text) {
+    const t = String(text || '');
+    const m = t.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || t.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || t.match(/^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/);
+    return m ? [parseFloat(m[1]), parseFloat(m[2])] : null;
+  }
+
+  // ================= autenticación =================
+  async function boot() {
+    try {
+      const me = await api('me', { noAuthRedirect: true });
+      state.user = me.user; state.settings = me.settings;
+      renderShell();
+    } catch (e) {
+      renderAuth();
+    }
+  }
+
+  async function renderAuth() {
+    let needsSetup = false;
+    try { needsSetup = (await api('setup', { noAuthRedirect: true })).needsSetup; } catch (e) {}
+    document.body.style.background = '#0b0b0c';
+    $('#root').innerHTML = `
+      <div class="auth"><form class="box form" autocomplete="on">
+        <img src="/icons/logo-600.jpg" alt="SEGEMAT S.R.L.">
+        ${needsSetup ? `
+          <h2 style="text-align:center">Configuración inicial</h2>
+          <p class="small" style="color:#9b988f;text-align:center;margin:0">Crea la cuenta del administrador. Luego podrás crear los usuarios de los demás.</p>
+          ${field('Nombre de la empresa', 'company_name', 'SEGEMAT S.R.L.')}
+          ${field('Tu nombre', 'name', '', 'text', 'required autocomplete="name"')}
+          ${field('Usuario', 'username', '', 'text', 'required autocapitalize="none" autocomplete="username"')}
+          ${field('Clave (mínimo 6 caracteres)', 'password', '', 'password', 'required minlength="6" autocomplete="new-password"')}
+          <button class="btn primary block">Crear y entrar</button>` : `
+          <h2 style="text-align:center">Iniciar sesión</h2>
+          ${field('Usuario', 'username', '', 'text', 'required autocapitalize="none" autocomplete="username"')}
+          ${field('Clave', 'password', '', 'password', 'required autocomplete="current-password"')}
+          <button class="btn primary block">Entrar</button>`}
+      </form></div>`;
+    $('.auth form').onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const data = formData(e.target);
+      await api(needsSetup ? 'setup' : 'login', { method: 'POST', body: data, noAuthRedirect: true });
+      document.body.style.background = '';
+      boot();
+    });
+  }
+
+  // ================= estructura =================
+  const NAV = [
+    ['inicio', 'Inicio', 'home'],
+    ['facturas', 'Facturas', 'invoice'],
+    ['clientes', 'Clientes', 'users'],
+    ['mapa', 'Mapa', 'map'],
+    ['servicios', 'Servicios', 'tool'],
+    ['inventario', 'Inventario', 'box'],
+    ['mantenimientos', 'Mantenimientos', 'cal'],
+    ['ganancias', 'Ganancias', 'chart'],
+    'sep',
+    ['actividad', 'Actividad', 'log'],
+    ['usuarios', 'Usuarios', 'shield', true],
+    ['ajustes', 'Ajustes', 'gear'],
+  ];
+
+  function renderShell() {
+    document.body.style.background = '';
+    const u = state.user;
+    $('#root').innerHTML = `
+      <div class="app">
+        <aside class="sidebar">
+          <div class="brand"><img src="/icons/icon-192.png" alt=""><div><b>${esc((state.settings.company_name || 'SEGEMAT').replace(/\s*S\.?R\.?L\.?$/i, ''))}</b><span>Gestión</span></div></div>
+          <nav class="nav">${NAV.map((n) => n === 'sep' ? '<div class="sep"></div>' : (n[3] && !isAdmin()) ? '' :
+            `<a href="#/${n[0]}" data-route="${n[0]}">${icon(n[2])}<span>${n[1]}</span></a>`).join('')}</nav>
+          <div class="foot">
+            <button class="btn ghost hidden" data-install style="justify-content:flex-start">${icon('download')}<span>Instalar app</span></button>
+            <button class="btn ghost" data-theme-btn style="justify-content:flex-start">${themeBtnInner()}</button>
+            <div class="user-chip"><div class="avatar">${esc(initials(u.name))}</div><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(u.name)}</div><div class="small muted">${u.role === 'admin' ? 'Administrador' : 'Empleado'}</div></div>
+              <button class="btn ghost icon" data-logout title="Cerrar sesión" aria-label="Cerrar sesión">${icon('out')}</button></div>
+          </div>
+        </aside>
+        <div>
+          <header class="topbar"><button class="btn ghost icon" data-menu aria-label="Menú">${icon('menu')}</button><img src="/icons/icon-192.png" alt=""><b>SEGEMAT</b>
+            <button class="btn ghost icon" data-theme-quick aria-label="Cambiar tema">${icon('auto')}</button></header>
+          <main id="main"></main>
+        </div>
+        <nav class="bottom-nav">
+          <a href="#/inicio" data-route="inicio">${icon('home')}Inicio</a>
+          <a href="#/facturas" data-route="facturas">${icon('invoice')}Facturas</a>
+          <a href="#/clientes" data-route="clientes">${icon('users')}Clientes</a>
+          <a href="#/servicios" data-route="servicios">${icon('tool')}Servicios</a>
+          <button data-menu>${icon('more')}Más</button>
+        </nav>
+      </div>`;
+    if (installEvt) $$('[data-install]').forEach((b) => b.classList.remove('hidden'));
+    $$('[data-install]').forEach((b) => (b.onclick = installApp));
+    $$('[data-theme-btn]').forEach((b) => (b.onclick = cycleTheme));
+    $('[data-theme-quick]').onclick = () => { cycleTheme(); toast('Tema: ' + themeName[currentTheme()]); };
+    $('[data-logout]').onclick = guard(async () => { await api('logout', { method: 'POST' }); state.user = null; state.cache = {}; renderAuth(); });
+    $$('[data-menu]').forEach((b) => (b.onclick = openMenu));
+    $$('.sidebar a').forEach((a) => a.addEventListener('click', closeMenu));
+    route();
+  }
+  function openMenu() {
+    $('.sidebar').classList.add('open');
+    const s = document.createElement('div'); s.className = 'scrim'; s.onclick = closeMenu; document.body.appendChild(s);
+  }
+  function closeMenu() { $('.sidebar')?.classList.remove('open'); $('.scrim')?.remove(); }
+
+  const PAGES = {};
+  async function route() {
+    if (!state.user) return;
+    closeAllDialogs();
+    closeMenu();
+    const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'inicio').split('/');
+    const page = PAGES[name] ? name : 'inicio';
+    $$('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === page));
+    const main = $('#main');
+    if (!main) return;
+    main.innerHTML = '<div class="empty">Cargando…</div>';
+    window.scrollTo(0, 0);
+    try { await PAGES[page](main, arg); }
+    catch (e) { if (e.message !== 'Sesión cerrada') main.innerHTML = `<div class="empty">No se pudo cargar: ${esc(e.message)}</div>`; }
+  }
+  window.addEventListener('hashchange', route);
+  const refresh = () => route();
+
+  // ================= INICIO =================
+  PAGES.inicio = async (main) => {
+    const d = await api('dashboard');
+    const h = new Date().getHours();
+    const hello = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+    main.innerHTML = `
+      <div class="page-head"><div><h1>${hello}, ${esc(state.user.name.split(' ')[0])}</h1><div class="muted small">${new Date().toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
+        <div class="actions"><button class="btn primary" data-new-inv>${icon('plus')}Nueva factura</button><button class="btn" data-new-quote>${icon('tag')}Cotización</button></div></div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Facturado este mes</div><div class="value">${money(d.month.billed)}</div></div>
+        <div class="card kpi"><div class="label">Ganancia del mes</div><div class="value gold">${money(d.month.profit)}</div></div>
+        <a class="card kpi" href="#/facturas/pendiente" style="text-decoration:none;color:inherit"><div class="label">Por cobrar (${d.pending.n})</div><div class="value">${money(d.pending.amount)}</div></a>
+        <div class="card kpi"><div class="label">Clientes · Servicios · Productos</div><div class="value">${d.counts.clients} · ${d.counts.services} · ${d.counts.products}</div></div>
+      </div>
+      <div class="grid two">
+        <div class="card"><div class="card-head"><h2>Mantenimientos próximos</h2><a href="#/mantenimientos" class="small">Ver todos</a></div>
+          <div class="list">${d.maintenances.length ? d.maintenances.map((m) => `
+            <a class="item" href="#/mantenimientos" style="color:inherit;text-decoration:none"><div class="main"><div class="title">${esc(m.title)}</div><div class="sub">${esc(m.client_name || 'Sin cliente')}</div></div>
+            <div class="end"><span class="badge ${m.due_date < today() ? 'vencido' : 'pendiente'}">${m.due_date < today() ? 'Vencido' : dateFmt(m.due_date)}</span></div></a>`).join('') : '<div class="empty">Nada en los próximos 14 días.</div>'}</div></div>
+        <div class="card"><div class="card-head"><h2>Inventario bajo</h2><a href="#/inventario" class="small">Inventario</a></div>
+          <div class="list">${d.lowStock.length ? d.lowStock.map((p) => `
+            <a class="item" href="#/inventario" style="color:inherit;text-decoration:none"><div class="main"><div class="title">${esc(p.name)}</div><div class="sub">Mínimo: ${+p.min_stock} ${esc(p.unit || '')}</div></div>
+            <div class="end"><span class="badge low">${+p.stock} ${esc(p.unit || '')}</span></div></a>`).join('') : '<div class="empty">Todo el inventario está bien.</div>'}</div></div>
+      </div>
+      <div class="card" style="margin-top:14px"><div class="card-head"><h2>Actividad reciente</h2><a href="#/actividad" class="small">Ver todo</a></div>
+        <div class="list activity">${activityRows(d.activity)}</div></div>`;
+    $('[data-new-inv]', main).onclick = () => invoiceEditor({ kind: 'factura' });
+    $('[data-new-quote]', main).onclick = () => invoiceEditor({ kind: 'cotizacion' });
+  };
+  const activityRows = (rows) => rows.length ? rows.map((a) => `
+    <div class="item"><div class="avatar" style="width:28px;height:28px;font-size:.7rem">${esc(initials(a.user_name))}</div>
+      <div class="main"><div style="white-space:normal"><b>${esc(a.user_name)}</b> ${esc(a.action)} ${esc(a.entity || '')}${a.detail ? ': <span class="muted">' + esc(a.detail) + '</span>' : ''}</div></div>
+      <div class="end small muted">${dateTimeFmt(a.created_at)}</div></div>`).join('') : '<div class="empty">Sin actividad todavía.</div>';
+
+  // ================= FACTURAS Y COTIZACIONES =================
+  let invTab = 'factura', invFilter = 'todas', invSearch = '';
+  PAGES.facturas = async (main, arg) => {
+    if (arg === 'pendiente') { invTab = 'factura'; invFilter = 'pendiente'; history.replaceState(null, '', '#/facturas'); }
+    const rows = await api('invoices?kind=' + invTab);
+    const isF = invTab === 'factura';
+    const pendingTotal = rows.filter((r) => r.status === 'pendiente').reduce((s, r) => s + r.total, 0);
+    main.innerHTML = `
+      <div class="page-head"><h1>${isF ? 'Facturas' : 'Cotizaciones'}</h1>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}${isF ? 'Nueva factura' : 'Nueva cotización'}</button></div></div>
+      <div class="toolbar">
+        <div class="tabs"><button data-tab="factura" class="${isF ? 'active' : ''}">Facturas</button><button data-tab="cotizacion" class="${!isF ? 'active' : ''}">Cotizaciones</button></div>
+        ${isF ? `<div class="tabs">${['todas', 'pendiente', 'cobrada', 'anulada'].map((f) => `<button data-filter="${f}" class="${invFilter === f ? 'active' : ''}">${{ todas: 'Todas', pendiente: 'Pendientes', cobrada: 'Cobradas', anulada: 'Anuladas' }[f]}</button>`).join('')}</div>` : ''}
+        <input class="search" type="search" placeholder="Buscar por número o cliente" value="${esc(invSearch)}">
+      </div>
+      ${isF && pendingTotal > 0 ? `<p class="small muted" style="margin:-4px 0 12px">Pendiente de cobro: <b>${money(pendingTotal)}</b></p>` : ''}
+      <div class="card"><div class="list" id="inv-list"></div></div>`;
+    const draw = () => {
+      const q = invSearch.toLowerCase();
+      const list = rows.filter((r) => (!isF || invFilter === 'todas' || r.status === invFilter) && (!q || (r.number + ' ' + (r.client_name || '')).toLowerCase().includes(q)));
+      $('#inv-list').innerHTML = list.length ? list.map((r) => `
+        <div class="item" data-id="${r.id}"><div class="main"><div class="title">${esc(r.client_name || 'Cliente general')}</div><div class="sub">${esc(r.number)} · ${dateFmt(r.date)}</div></div>
+          <div class="end"><b class="num">${money(r.total)}</b>${isF ? `<span class="badge ${r.status}">${statusName(r.status)}</span>` : ''}</div></div>`).join('')
+        : `<div class="empty">${rows.length ? 'No hay resultados.' : (isF ? 'Aún no hay facturas. Crea la primera con "Nueva factura".' : 'Aún no hay cotizaciones.')}</div>`;
+      $$('#inv-list .item').forEach((el) => (el.onclick = () => invoiceView(+el.dataset.id)));
+    };
+    draw();
+    $('[data-new]', main).onclick = () => invoiceEditor({ kind: invTab });
+    $$('[data-tab]', main).forEach((b) => (b.onclick = () => { invTab = b.dataset.tab; refresh(); }));
+    $$('[data-filter]', main).forEach((b) => (b.onclick = () => { invFilter = b.dataset.filter; $$('[data-filter]').forEach((x) => x.classList.toggle('active', x === b)); draw(); }));
+    $('.search', main).oninput = debounce((e) => { invSearch = e.target.value; draw(); }, 120);
+  };
+  const statusName = (s) => ({ pendiente: 'Pendiente', cobrada: 'Cobrada', anulada: 'Anulada' }[s] || s);
+
+  async function invoiceEditor({ kind = 'factura', invoice = null, clientId = null, preset = null }) {
+    const [clients, services, products] = await Promise.all([load('clients'), load('services'), load('products')]);
+    const inv = invoice || { kind, date: today(), due_date: kind === 'cotizacion' ? addDays(today(), 15) : '', client_id: clientId, items: preset || [], discount: 0, tax_rate: 0, notes: '', status: 'pendiente' };
+    kind = inv.kind;
+    let items = inv.items.map((i) => ({ ...i }));
+    const label = kind === 'factura' ? 'factura' : 'cotización';
+    const activeServices = services.filter((s) => s.active);
+    const m = modal({
+      title: invoice ? `Editar ${label} ${invoice.number}` : `Nueva ${label}`,
+      wide: true,
+      body: `<div class="form">
+        <div class="row">
+          <label class="field"><span>Cliente</span><div style="display:flex;gap:6px"><select name="client_id" style="flex:1"><option value="">Cliente general</option>${clients.map((c) => `<option value="${c.id}" ${c.id == inv.client_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+            <button type="button" class="btn icon" data-new-client title="Nuevo cliente" aria-label="Nuevo cliente">${icon('plus')}</button></div></label>
+          ${field('Fecha', 'date', inv.date, 'date')}
+          ${field(kind === 'factura' ? 'Fecha de vencimiento' : 'Válida hasta', 'due_date', inv.due_date, 'date')}
+        </div>
+        <div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <select data-add-service style="flex:1;min-width:200px"><option value="">+ Agregar servicio…</option>${activeServices.map((s) => `<option value="${s.id}">${esc(s.name)} · ${money(effectivePrice(s))}${offerActive(s) ? ' (oferta)' : ''}</option>`).join('')}</select>
+            <select data-add-product style="flex:1;min-width:200px"><option value="">+ Agregar material del inventario…</option>${products.map((p) => `<option value="${p.id}">${esc(p.name)} · ${money(p.price)} (quedan ${+p.stock})</option>`).join('')}</select>
+            <button type="button" class="btn" data-add-free>${icon('plus')}Línea libre</button>
+          </div>
+          <div class="lines" id="lines"></div>
+        </div>
+        <div class="row" style="align-items:end">
+          ${field('Descuento (RD$)', 'discount', inv.discount || '', 'number', 'min="0" step="0.01" inputmode="decimal"')}
+          <label class="check" style="min-height:42px"><input type="checkbox" name="itbis" ${inv.tax_rate > 0 ? 'checked' : ''}> Aplicar ITBIS (${esc(state.settings.tax_rate || 18)}%)</label>
+          ${!invoice && kind === 'factura' ? select('Estado', 'status', [['pendiente', 'Pendiente de pago'], ['cobrada', 'Cobrada']], 'pendiente') : ''}
+        </div>
+        ${area('Notas (aparecen en el PDF)', 'notes', inv.notes)}
+        <div class="sum" id="sum"></div>
+      </div>`,
+      buttons: [{ label: 'Cancelar' }, {
+        label: invoice ? 'Guardar cambios' : `Crear ${label}`, primary: true,
+        onClick: async (d) => {
+          const f = formData(d);
+          if (!items.length) throw new Error('Agrega al menos un servicio o material');
+          const body = {
+            kind, client_id: f.client_id || null, date: f.date, due_date: f.due_date || null, notes: f.notes,
+            discount: +f.discount || 0, tax_rate: f.itbis ? +(state.settings.tax_rate || 18) : 0, status: f.status, items,
+          };
+          let id = invoice?.id;
+          if (invoice) await api('invoices/' + invoice.id, { method: 'PUT', body });
+          else id = (await api('invoices', { method: 'POST', body })).id;
+          invalidate('products');
+          toast(invoice ? 'Cambios guardados' : `${kind === 'factura' ? 'Factura' : 'Cotización'} creada`);
+          if (location.hash.startsWith('#/facturas') || location.hash.startsWith('#/inicio') || !location.hash) { invTab = kind; refresh(); }
+          setTimeout(() => invoiceView(id), 50);
+        },
+      }],
+    });
+    const d = m.el;
+    const drawLines = () => {
+      $('#lines', d).innerHTML = items.length ? items.map((it, i) => `
+        <div class="line" data-i="${i}">
+          <input class="desc" data-k="description" value="${esc(it.description)}" placeholder="Descripción">
+          <input data-k="qty" type="number" step="any" min="0" inputmode="decimal" value="${+it.qty}" title="Cantidad">
+          <input data-k="unit_price" type="number" step="0.01" min="0" inputmode="decimal" value="${+it.unit_price}" title="Precio">
+          <div class="total">${money(it.qty * it.unit_price)}</div>
+          <button type="button" class="btn ghost icon danger" data-del aria-label="Quitar">${icon('trash')}</button>
+        </div>`).join('') : '<div class="empty" style="padding:18px">Agrega servicios o materiales con los selectores de arriba.</div>';
+      $$('.line', d).forEach((row) => {
+        const i = +row.dataset.i;
+        $$('[data-k]', row).forEach((inp) => (inp.oninput = () => {
+          const k = inp.dataset.k;
+          items[i][k] = k === 'description' ? inp.value : +inp.value || 0;
+          $('.total', row).textContent = money(items[i].qty * items[i].unit_price);
+          drawSum();
+        }));
+        $('[data-del]', row).onclick = () => { items.splice(i, 1); drawLines(); };
+      });
+      drawSum();
+    };
+    const drawSum = () => {
+      const f = formData(d);
+      const sub = items.reduce((s, i) => s + i.qty * i.unit_price, 0);
+      const disc = Math.min(+f.discount || 0, sub);
+      const rate = f.itbis ? +(state.settings.tax_rate || 18) : 0;
+      const tax = (sub - disc) * rate / 100;
+      $('#sum', d).innerHTML = `<div><span class="muted">Subtotal</span><span class="num">${money(sub)}</span></div>
+        ${disc ? `<div><span class="muted">Descuento</span><span class="num">- ${money(disc)}</span></div>` : ''}
+        ${rate ? `<div><span class="muted">ITBIS ${rate}%</span><span class="num">${money(tax)}</span></div>` : ''}
+        <div class="grand"><span>Total</span><span class="num">${money(sub - disc + tax)}</span></div>`;
+    };
+    $('[data-add-service]', d).onchange = (e) => {
+      const s = services.find((x) => x.id == e.target.value); e.target.value = '';
+      if (s) { items.push({ item_type: 'servicio', ref_id: s.id, description: s.name + (offerActive(s) ? ' (oferta)' : ''), qty: 1, unit_price: effectivePrice(s), unit_cost: +s.cost || 0 }); drawLines(); }
+    };
+    $('[data-add-product]', d).onchange = (e) => {
+      const p = products.find((x) => x.id == e.target.value); e.target.value = '';
+      if (p) { items.push({ item_type: 'producto', ref_id: p.id, description: p.name, qty: 1, unit_price: +p.price, unit_cost: +p.cost || 0 }); drawLines(); }
+    };
+    $('[data-add-free]', d).onclick = () => { items.push({ item_type: 'otro', ref_id: null, description: '', qty: 1, unit_price: 0, unit_cost: 0 }); drawLines(); $$('.line .desc', d).pop()?.focus(); };
+    $('[name=discount]', d).oninput = drawSum;
+    $('[name=itbis]', d).onchange = drawSum;
+    $('[data-new-client]', d).onclick = () => clientEditor(null, async (id) => {
+      const list = await load('clients', true);
+      $('[name=client_id]', d).innerHTML = '<option value="">Cliente general</option>' + list.map((c) => `<option value="${c.id}" ${c.id == id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+    });
+    drawLines();
+  }
+
+  function publicUrl(inv) { return `${location.origin}/ver?t=${inv.public_token}`; }
+  function invoiceMessage(inv) {
+    const kindName = inv.kind === 'factura' ? 'factura' : 'cotización';
+    const lines = inv.items.map((i) => `• ${i.description}${+i.qty !== 1 ? ' x' + +i.qty : ''}: ${money(i.qty * i.unit_price)}`).join('\n');
+    return `Hola${inv.client_name ? ' ' + inv.client_name.split(' ')[0] : ''}, le saluda ${state.settings.company_name || 'SEGEMAT'}.\n\n` +
+      `Le enviamos su ${kindName} *${inv.number}* del ${dateFmt(inv.date)}:\n${lines}\n\n*Total: ${money(inv.total)}*` +
+      (inv.kind === 'factura' ? `\nEstado: ${inv.status === 'cobrada' ? 'Pagada ✅' : 'Pendiente de pago'}` : '') +
+      `\n\nPuede verla y descargarla en PDF aquí:\n${publicUrl(inv)}`;
+  }
+
+  async function shareInvoice(inv) {
+    const text = invoiceMessage(inv);
+    // En el celular: compartir el PDF directamente (WhatsApp aparece en la lista)
+    try {
+      const file = await window.SEGEMAT_PDF.file(inv, state.settings);
+      if (navigator.canShare && navigator.canShare({ files: [file] }) && /android|iphone|ipad/i.test(navigator.userAgent)) {
+        await navigator.share({ files: [file], text });
+        api('whatsapp-log', { method: 'POST', body: { entity: inv.kind === 'factura' ? 'factura' : 'cotización', entity_id: inv.id, detail: `${inv.number} (PDF compartido)` } }).catch(() => {});
+        return;
+      }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    if (!inv.client_phone) toast('El cliente no tiene teléfono: elige el contacto en WhatsApp');
+    window.open(inv.client_phone ? waLink(inv.client_phone, text) : `https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+    api('whatsapp-log', { method: 'POST', body: { entity: inv.kind === 'factura' ? 'factura' : 'cotización', entity_id: inv.id, detail: `${inv.number} a ${inv.client_name || 'contacto'}` } }).catch(() => {});
+  }
+
+  async function invoiceView(id) {
+    const inv = await api('invoices/' + id);
+    const isF = inv.kind === 'factura';
+    const profit = inv.subtotal - inv.discount - inv.cost_total;
+    const buttons = [];
+    if (isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async (d, close) => {
+      if (!(await confirmBox(`¿Eliminar ${inv.number}? Si tenía materiales, vuelven al inventario.`))) return false;
+      await api('invoices/' + id, { method: 'DELETE' }); invalidate('products'); toast('Eliminada'); refresh();
+    } });
+    buttons.push('spacer');
+    buttons.push({ label: 'Editar', icon: 'edit', onClick: () => invoiceEditor({ invoice: inv }) });
+    buttons.push({ label: 'PDF', icon: 'pdf', keepOpen: true, onClick: async () => { await window.SEGEMAT_PDF.download(inv, state.settings); } });
+    buttons.push({ label: 'WhatsApp', wa: true, icon: 'wa', keepOpen: true, onClick: () => shareInvoice(inv) });
+    modal({
+      title: `${isF ? 'Factura' : 'Cotización'} ${inv.number}`,
+      wide: true,
+      body: `
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+          <div><div class="muted small">Cliente</div><div style="font-weight:650;font-size:1.05rem">${esc(inv.client_name || 'Cliente general')}</div>
+            <div class="small muted">${esc([inv.client_phone, inv.client_address].filter(Boolean).join(' · '))}</div></div>
+          <div class="right"><div class="small muted">Fecha: ${dateFmt(inv.date)}${inv.due_date ? ` · ${isF ? 'Vence' : 'Válida hasta'}: ${dateFmt(inv.due_date)}` : ''}</div>
+            ${isF ? `<div style="margin-top:6px"><span class="badge ${inv.status}">${statusName(inv.status)}</span>${inv.paid_at ? ` <span class="small muted">el ${dateFmt(inv.paid_at)}</span>` : ''}</div>` : ''}</div>
+        </div>
+        ${isF ? `<div class="toolbar"><span class="small muted">Cambiar estado:</span><div class="tabs">${['pendiente', 'cobrada', 'anulada'].map((s) => `<button data-status="${s}" class="${inv.status === s ? 'active' : ''}">${statusName(s)}</button>`).join('')}</div></div>` :
+          `<div class="toolbar"><button class="btn primary sm" data-convert>${icon('check')}Convertir en factura</button></div>`}
+        <div class="table-wrap card"><table class="data"><thead><tr><th>Descripción</th><th class="right hide-mobile">Cant.</th><th class="right hide-mobile">Precio</th><th class="right">Importe</th></tr></thead><tbody>
+          ${inv.items.map((i) => `<tr><td>${esc(i.description)}<div class="small muted only-mobile">${+i.qty} × ${money(i.unit_price)}</div></td><td class="right num hide-mobile">${+i.qty}</td><td class="right num hide-mobile">${money(i.unit_price)}</td><td class="right num" style="white-space:nowrap">${money(i.qty * i.unit_price)}</td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="sum"><div><span class="muted">Subtotal</span><span class="num">${money(inv.subtotal)}</span></div>
+          ${inv.discount ? `<div><span class="muted">Descuento</span><span class="num">- ${money(inv.discount)}</span></div>` : ''}
+          ${inv.tax ? `<div><span class="muted">ITBIS ${+inv.tax_rate}%</span><span class="num">${money(inv.tax)}</span></div>` : ''}
+          <div class="grand"><span>Total</span><span class="num">${money(inv.total)}</span></div>
+          <div class="small"><span class="muted">Costo de materiales/servicio</span><span class="num">${money(inv.cost_total)}</span></div>
+          <div class="small"><span class="muted">Ganancia (sin ITBIS)</span><span class="num" style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${money(profit)}</span></div>
+        </div>
+        ${inv.notes ? `<p class="small" style="white-space:pre-wrap"><b>Notas:</b> ${esc(inv.notes)}</p>` : ''}
+        <p class="small muted" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Creada por ${esc(inv.created_by_name || '—')} · <button class="btn sm ghost" data-copy>${icon('link')}Copiar enlace para el cliente</button></p>`,
+      buttons,
+      onOpen: (d, close) => {
+        $$('[data-status]', d).forEach((b) => (b.onclick = guard(async () => {
+          if (b.dataset.status === inv.status) return;
+          if (b.dataset.status === 'anulada' && !(await confirmBox(`¿Anular ${inv.number}? Los materiales vuelven al inventario.`, 'Anular'))) return;
+          await api(`invoices/${id}/status`, { method: 'POST', body: { status: b.dataset.status } });
+          invalidate('products'); toast('Estado: ' + statusName(b.dataset.status)); close(); refresh(); invoiceView(id);
+        })));
+        const conv = $('[data-convert]', d);
+        if (conv) conv.onclick = guard(async () => {
+          const r = await api(`invoices/${id}/convert`, { method: 'POST' });
+          invalidate('products'); toast(`Factura ${r.number} creada`); close(); invTab = 'factura';
+          if (location.hash.startsWith('#/facturas')) refresh(); else location.hash = '#/facturas';
+          setTimeout(() => invoiceView(r.id), 300);
+        });
+        $('[data-copy]', d).onclick = async () => { try { await navigator.clipboard.writeText(publicUrl(inv)); toast('Enlace copiado'); } catch (e) { prompt('Copia este enlace:', publicUrl(inv)); } };
+      },
+    });
+  }
+
+  // ================= CLIENTES =================
+  let clientSearch = '';
+  PAGES.clientes = async (main, arg) => {
+    const clients = await load('clients', true);
+    main.innerHTML = `
+      <div class="page-head"><h1>Clientes</h1><div class="actions"><a class="btn" href="#/mapa">${icon('map')}Ver mapa</a><button class="btn primary" data-new>${icon('plus')}Nuevo cliente</button></div></div>
+      <div class="toolbar"><input class="search" type="search" placeholder="Buscar por nombre, teléfono o dirección" value="${esc(clientSearch)}"></div>
+      <div class="card"><div class="list" id="cl-list"></div></div>`;
+    const draw = () => {
+      const q = clientSearch.toLowerCase();
+      const list = clients.filter((c) => !q || [c.name, c.phone, c.address, c.email].join(' ').toLowerCase().includes(q));
+      $('#cl-list').innerHTML = list.length ? list.map((c) => `
+        <div class="item" data-id="${c.id}"><div class="avatar">${esc(initials(c.name))}</div>
+          <div class="main"><div class="title">${esc(c.name)}</div><div class="sub">${esc([c.phone, c.address].filter(Boolean).join(' · ') || 'Sin datos de contacto')}</div></div>
+          <div class="end">${c.lat != null ? `<span class="badge neutral">${icon('map').replace('<svg', '<svg style="width:12px;height:12px;vertical-align:-2px"')} En mapa</span>` : ''}</div></div>`).join('')
+        : `<div class="empty">${clients.length ? 'No hay resultados.' : 'Aún no hay clientes. Agrega el primero.'}</div>`;
+      $$('#cl-list .item').forEach((el) => (el.onclick = () => clientView(+el.dataset.id)));
+    };
+    draw();
+    $('.search', main).oninput = debounce((e) => { clientSearch = e.target.value; draw(); }, 120);
+    $('[data-new]', main).onclick = () => clientEditor(null, () => refresh());
+    if (arg) clientView(+arg);
+  };
+
+  function clientEditor(c, after) {
+    c = c || {};
+    let marker = null, map = null;
+    modal({
+      title: c.id ? 'Editar cliente' : 'Nuevo cliente',
+      body: `<div class="form">
+        ${field('Nombre', 'name', c.name, 'text', 'required')}
+        <div class="row">${field('Teléfono / WhatsApp', 'phone', c.phone, 'tel', 'placeholder="809-000-0000"')}${field('Correo', 'email', c.email, 'email')}</div>
+        <div class="row">${field('RNC / Cédula', 'rnc', c.rnc)}${field('Dirección', 'address', c.address)}</div>
+        <div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+          <span class="small muted" style="font-weight:550">Ubicación: toca el mapa para poner el pin</span>
+          <div style="display:flex;gap:6px"><button type="button" class="btn sm" data-locate>${icon('locate')}Usar mi ubicación</button><button type="button" class="btn sm ghost" data-clear-pin>Quitar pin</button></div></div>
+          <div class="map small" id="client-map"></div>
+          <input name="maps_link" placeholder="…o pega aquí un enlace de Google Maps o coordenadas" style="margin-top:8px">
+          <input type="hidden" name="lat" value="${c.lat ?? ''}"><input type="hidden" name="lng" value="${c.lng ?? ''}"></div>
+        ${area('Notas', 'notes', c.notes)}
+      </div>`,
+      buttons: [{ label: 'Cancelar' }, {
+        label: 'Guardar', primary: true,
+        onClick: async (d) => {
+          const f = formData(d);
+          if (!f.name.trim()) throw new Error('Escribe el nombre del cliente');
+          delete f.maps_link;
+          let id = c.id;
+          if (c.id) await api('clients/' + c.id, { method: 'PUT', body: f });
+          else id = (await api('clients', { method: 'POST', body: f })).id;
+          invalidate('clients'); toast('Cliente guardado');
+          after && after(id);
+        },
+      }],
+      onOpen: async (d) => {
+        try {
+          const has = c.lat != null;
+          map = await makeMap($('#client-map', d), has ? [c.lat, c.lng] : null, has ? 16 : 8);
+          const setPin = (lat, lng, zoom) => {
+            $('[name=lat]', d).value = lat.toFixed(6); $('[name=lng]', d).value = lng.toFixed(6);
+            if (marker) marker.setLatLng([lat, lng]); else marker = window.L.marker([lat, lng], { icon: pinIcon(), draggable: true }).addTo(map).on('dragend', (e) => setPin(e.target.getLatLng().lat, e.target.getLatLng().lng));
+            if (zoom) map.setView([lat, lng], zoom);
+          };
+          if (has) setPin(c.lat, c.lng);
+          map.on('click', (e) => setPin(e.latlng.lat, e.latlng.lng));
+          $('[data-locate]', d).onclick = () => {
+            if (!navigator.geolocation) return toast('Este dispositivo no da la ubicación', true);
+            navigator.geolocation.getCurrentPosition((p) => setPin(p.coords.latitude, p.coords.longitude, 17), () => toast('No se pudo obtener la ubicación', true), { enableHighAccuracy: true, timeout: 10000 });
+          };
+          $('[data-clear-pin]', d).onclick = () => { if (marker) { map.removeLayer(marker); marker = null; } $('[name=lat]', d).value = ''; $('[name=lng]', d).value = ''; };
+          $('[name=maps_link]', d).oninput = (e) => { const ll = parseCoords(e.target.value); if (ll) { setPin(ll[0], ll[1], 17); toast('Ubicación tomada del enlace'); } };
+        } catch (e) { $('#client-map', d).innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+      },
+    });
+  }
+
+  async function clientView(id) {
+    const [clients, facturas, cotizaciones, maint] = await Promise.all([load('clients', true), api('invoices?kind=factura'), api('invoices?kind=cotizacion'), api('maintenances')]);
+    const c = clients.find((x) => x.id === id);
+    if (!c) return toast('Cliente no encontrado', true);
+    const invs = [...facturas, ...cotizaciones].filter((i) => i.client_id === id).sort((a, b) => b.date.localeCompare(a.date));
+    const ms = maint.filter((m) => m.client_id === id);
+    const owed = facturas.filter((i) => i.client_id === id && i.status === 'pendiente').reduce((s, i) => s + i.total, 0);
+    const buttons = [];
+    if (isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox(`¿Eliminar a ${c.name}? Sus facturas se quedan, pero sin cliente.`))) return false;
+      await api('clients/' + id, { method: 'DELETE' }); invalidate('clients'); toast('Cliente eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Editar', icon: 'edit', onClick: () => clientEditor(c, () => { refresh(); }) });
+    modal({
+      title: c.name, wide: true,
+      body: `
+        <div class="toolbar">
+          ${c.phone ? `<a class="btn wa sm" target="_blank" rel="noopener" href="${waLink(c.phone, `Hola ${c.name.split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}.`)}">${icon('wa')}WhatsApp</a>
+          <a class="btn sm" href="tel:${esc(c.phone)}">${icon('phone')}Llamar</a>` : ''}
+          <a class="btn sm" target="_blank" rel="noopener" href="${mapsLink(c)}">${icon('nav')}Cómo llegar</a>
+          <button class="btn sm" data-offer>${icon('tag')}Enviar ofertas</button>
+          <button class="btn sm primary" data-inv>${icon('plus')}Factura</button>
+          <button class="btn sm" data-quote>${icon('plus')}Cotización</button>
+          <button class="btn sm" data-maint>${icon('cal')}Mantenimiento</button>
+        </div>
+        <div class="grid two" style="margin-bottom:14px">
+          <div class="card pad small" style="display:grid;gap:4px">
+            ${c.phone ? `<div><span class="muted">Teléfono:</span> ${esc(c.phone)}</div>` : ''}
+            ${c.email ? `<div><span class="muted">Correo:</span> ${esc(c.email)}</div>` : ''}
+            ${c.rnc ? `<div><span class="muted">RNC/Cédula:</span> ${esc(c.rnc)}</div>` : ''}
+            ${c.address ? `<div><span class="muted">Dirección:</span> ${esc(c.address)}</div>` : ''}
+            ${c.notes ? `<div style="white-space:pre-wrap"><span class="muted">Notas:</span> ${esc(c.notes)}</div>` : ''}
+            <div><span class="muted">Debe:</span> <b>${money(owed)}</b></div>
+          </div>
+          ${c.lat != null ? '<div class="map small" id="cv-map" style="height:180px"></div>' : '<div class="card pad small muted">Este cliente no tiene ubicación. Edítalo para poner su pin en el mapa.</div>'}
+        </div>
+        <h3 style="margin-bottom:8px">Facturas y cotizaciones</h3>
+        <div class="card" style="margin-bottom:14px"><div class="list" id="cv-inv">${invs.length ? invs.map((i) => `
+          <div class="item" data-id="${i.id}"><div class="main"><div class="title">${esc(i.number)}</div><div class="sub">${dateFmt(i.date)}</div></div>
+          <div class="end"><b class="num">${money(i.total)}</b>${i.kind === 'factura' ? `<span class="badge ${i.status}">${statusName(i.status)}</span>` : '<span class="badge neutral">Cotización</span>'}</div></div>`).join('') : '<div class="empty">Sin facturas todavía.</div>'}</div></div>
+        <h3 style="margin-bottom:8px">Mantenimientos</h3>
+        <div class="card"><div class="list">${ms.length ? ms.map((m) => `<div class="item"><div class="main"><div class="title">${esc(m.title)}</div><div class="sub">${m.every_months ? 'Cada ' + m.every_months + ' mes(es)' : 'Una vez'}</div></div><div class="end">${maintBadge(m)}</div></div>`).join('') : '<div class="empty">Sin mantenimientos.</div>'}</div></div>`,
+      buttons,
+      onOpen: async (d, close) => {
+        $$('#cv-inv .item', d).forEach((el) => (el.onclick = () => { close(); invoiceView(+el.dataset.id); }));
+        $('[data-inv]', d).onclick = () => { close(); invoiceEditor({ kind: 'factura', clientId: id }); };
+        $('[data-quote]', d).onclick = () => { close(); invoiceEditor({ kind: 'cotizacion', clientId: id }); };
+        $('[data-maint]', d).onclick = () => { close(); maintEditor({ client_id: id }); };
+        $('[data-offer]', d).onclick = () => offerSender(c);
+        if (c.lat != null) {
+          try { const map = await makeMap($('#cv-map', d), [c.lat, c.lng], 16); window.L.marker([c.lat, c.lng], { icon: pinIcon() }).addTo(map); } catch (e) {}
+        }
+      },
+    });
+  }
+
+  // ================= MAPA =================
+  PAGES.mapa = async (main) => {
+    const clients = await load('clients', true);
+    const pinned = clients.filter((c) => c.lat != null);
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Mapa de clientes</h1><div class="muted small">${pinned.length} de ${clients.length} clientes con ubicación</div></div>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo cliente</button></div></div>
+      <div class="map" id="big-map"></div>
+      ${clients.length - pinned.length ? `<p class="small muted">Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.</p>` : ''}`;
+    $('[data-new]', main).onclick = () => clientEditor(null, () => refresh());
+    const map = await makeMap($('#big-map'));
+    const L = window.L;
+    const markers = pinned.map((c) => {
+      const mk = L.marker([c.lat, c.lng], { icon: pinIcon() }).addTo(map);
+      mk.bindPopup(`<b>${esc(c.name)}</b><br>${esc(c.address || '')}<br>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+          <button class="btn sm" data-open="${c.id}">Abrir</button>
+          ${c.phone ? `<a class="btn sm wa" target="_blank" rel="noopener" href="${waLink(c.phone, `Hola ${c.name.split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}.`)}">WhatsApp</a>` : ''}
+          <a class="btn sm" target="_blank" rel="noopener" href="${mapsLink(c)}">Ir</a></div>`);
+      return mk;
+    });
+    map.on('popupopen', (e) => { const b = e.popup.getElement().querySelector('[data-open]'); if (b) b.onclick = () => clientView(+b.dataset.open); });
+    if (markers.length) map.fitBounds(L.featureGroup(markers).getBounds().pad(0.2), { maxZoom: 15 });
+  };
+
+  // ================= SERVICIOS =================
+  let svcSearch = '';
+  PAGES.servicios = async (main) => {
+    const services = await load('services', true);
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Servicios</h1><div class="muted small">Catálogo con precios y ofertas</div></div>
+        <div class="actions"><button class="btn wa" data-offers>${icon('wa')}Enviar ofertas</button><button class="btn primary" data-new>${icon('plus')}Nuevo servicio</button></div></div>
+      <div class="toolbar"><input class="search" type="search" placeholder="Buscar servicio o categoría" value="${esc(svcSearch)}"></div>
+      <div class="card"><div class="list" id="svc-list"></div></div>`;
+    const draw = () => {
+      const q = svcSearch.toLowerCase();
+      const list = services.filter((s) => !q || [s.name, s.category, s.description].join(' ').toLowerCase().includes(q));
+      $('#svc-list').innerHTML = list.length ? list.map((s) => `
+        <div class="item" data-id="${s.id}" style="${s.active ? '' : 'opacity:.55'}">
+          <div class="main"><div class="title">${esc(s.name)} ${offerActive(s) ? '<span class="badge oferta">Oferta</span>' : ''} ${s.active ? '' : '<span class="badge neutral">Inactivo</span>'}</div>
+            <div class="sub">${esc([s.category, s.description].filter(Boolean).join(' · ') || '—')}</div></div>
+          <div class="end">${offerActive(s) ? `<b class="num" style="color:var(--red)">${money(s.offer_price)}</b><span class="small muted num" style="text-decoration:line-through">${money(s.price)}</span>` : `<b class="num">${money(s.price)}</b>`}</div></div>`).join('')
+        : `<div class="empty">${services.length ? 'No hay resultados.' : 'Aún no hay servicios. Crea el primero (por ejemplo: "Instalación de Sheetrock por m²").'}</div>`;
+      $$('#svc-list .item').forEach((el) => (el.onclick = () => serviceEditor(services.find((s) => s.id === +el.dataset.id))));
+    };
+    draw();
+    $('.search', main).oninput = debounce((e) => { svcSearch = e.target.value; draw(); }, 120);
+    $('[data-new]', main).onclick = () => serviceEditor(null);
+    $('[data-offers]', main).onclick = () => offerSender(null);
+  };
+
+  function serviceEditor(s) {
+    s = s || { active: 1 };
+    const buttons = [];
+    if (s.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox(`¿Eliminar el servicio "${s.name}"? Si solo quieres ocultarlo, desmarca "Activo".`))) return false;
+      await api('services/' + s.id, { method: 'DELETE' }); invalidate('services'); toast('Servicio eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, {
+      label: 'Guardar', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.name.trim()) throw new Error('Escribe el nombre del servicio');
+        if (s.id) await api('services/' + s.id, { method: 'PUT', body: f }); else await api('services', { method: 'POST', body: f });
+        invalidate('services'); toast('Servicio guardado'); refresh();
+      },
+    });
+    modal({
+      title: s.id ? 'Editar servicio' : 'Nuevo servicio',
+      body: `<div class="form">
+        ${field('Nombre del servicio', 'name', s.name, 'text', 'required placeholder="Ej.: Instalación de Sheetrock por m²"')}
+        ${field('Categoría', 'category', s.category, 'text', 'list="svc-cats"')}${datalist('svc-cats', SERVICE_CATEGORIES)}
+        ${area('Descripción (qué incluye)', 'description', s.description)}
+        <div class="row">
+          ${field('Precio normal (RD$)', 'price', s.price ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}
+          ${field('Costo estimado (RD$)', 'cost', s.cost ?? '', 'number', 'min="0" step="0.01" inputmode="decimal" title="Lo que te cuesta hacerlo (mano de obra, etc.). Se usa para calcular la ganancia."')}
+        </div>
+        <div class="card pad" style="background:var(--surface-2);border:0;display:grid;gap:12px">
+          <b class="small">Oferta (opcional)</b>
+          <div class="row">${field('Precio de oferta (RD$)', 'offer_price', s.offer_price ?? '', 'number', 'min="0" step="0.01" inputmode="decimal" placeholder="Vacío = sin oferta"')}
+          ${field('Oferta válida hasta', 'offer_until', s.offer_until, 'date')}</div>
+        </div>
+        <label class="check"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Activo (aparece al facturar)</label>
+      </div>`,
+      buttons,
+    });
+  }
+
+  async function offerSender(client) {
+    const [services, clients] = await Promise.all([load('services', true), load('clients')]);
+    const active = services.filter((s) => s.active);
+    if (!active.length) return toast('Primero crea servicios en el catálogo', true);
+    const pre = new Set(active.filter(offerActive).map((s) => s.id));
+    const build = (d) => {
+      const chosen = $$('[data-svc]:checked', d).map((c) => active.find((s) => s.id === +c.dataset.svc));
+      const cid = $('[name=client]', d).value;
+      const cl = clients.find((c) => c.id == cid);
+      const head = (state.settings.offer_message || '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:').replace('{cliente}', cl ? cl.name.split(' ')[0] : '');
+      const lines = chosen.map((s) => offerActive(s)
+        ? `• *${s.name}*: ~${money(s.price)}~ ahora *${money(s.offer_price)}*${s.offer_until ? ' (hasta el ' + dateFmt(s.offer_until) + ')' : ''}`
+        : `• *${s.name}*: ${money(s.price)}`).join('\n');
+      return `${head.replace(/\s+!/, '!').replace('¡Hola !', '¡Hola!')}\n\n${lines}\n\n${state.settings.company_name || 'SEGEMAT'}${state.settings.company_phone ? ' · ' + state.settings.company_phone : ''}`;
+    };
+    modal({
+      title: 'Enviar ofertas por WhatsApp', wide: true,
+      body: `<div class="form">
+        <label class="field"><span>Para</span><select name="client"><option value="">Elegir el contacto en WhatsApp</option>${clients.filter((c) => c.phone).map((c) => `<option value="${c.id}" ${client?.id === c.id ? 'selected' : ''}>${esc(c.name)} · ${esc(c.phone)}</option>`).join('')}</select></label>
+        <div><div class="small muted" style="margin-bottom:6px;font-weight:550">Servicios a incluir</div>
+          <div class="card" style="max-height:240px;overflow:auto"><div class="list">${active.map((s) => `
+            <label class="item" style="cursor:pointer"><input type="checkbox" data-svc="${s.id}" ${pre.has(s.id) ? 'checked' : ''} style="width:18px;height:18px;min-height:0">
+            <div class="main"><div class="title">${esc(s.name)}</div></div><div class="end">${offerActive(s) ? `<b style="color:var(--red)">${money(s.offer_price)}</b>` : money(s.price)}</div></label>`).join('')}</div></div></div>
+        <label class="field"><span>Mensaje (lo puedes cambiar)</span><textarea name="msg" style="min-height:170px"></textarea></label>
+      </div>`,
+      buttons: [{ label: 'Cancelar' }, {
+        label: 'Abrir WhatsApp', wa: true, icon: 'wa', onClick: async (d) => {
+          const cl = clients.find((c) => c.id == $('[name=client]', d).value);
+          const msg = $('[name=msg]', d).value;
+          window.open(cl ? waLink(cl.phone, msg) : `https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+          api('whatsapp-log', { method: 'POST', body: { entity: 'oferta', detail: `Ofertas a ${cl ? cl.name : 'contacto de WhatsApp'}` } }).catch(() => {});
+        },
+      }],
+      onOpen: (d) => {
+        let touched = false;
+        const upd = () => { if (!touched) $('[name=msg]', d).value = build(d); };
+        $('[name=msg]', d).oninput = () => (touched = true);
+        $$('[data-svc]', d).forEach((c) => (c.onchange = () => { touched = false; upd(); }));
+        $('[name=client]', d).onchange = () => { touched = false; upd(); };
+        upd();
+      },
+    });
+  }
+
+  // ================= INVENTARIO =================
+  let prodSearch = '';
+  PAGES.inventario = async (main) => {
+    const products = await load('products', true);
+    const value = products.reduce((s, p) => s + p.stock * p.cost, 0);
+    const low = products.filter((p) => p.stock <= p.min_stock).length;
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Inventario</h1><div class="muted small">Materiales, precios y existencia</div></div>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo material</button></div></div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Productos</div><div class="value">${products.length}</div></div>
+        <div class="card kpi"><div class="label">Valor del inventario (al costo)</div><div class="value">${money(value)}</div></div>
+        <div class="card kpi"><div class="label">Por agotarse</div><div class="value" style="color:${low ? 'var(--red)' : 'inherit'}">${low}</div></div>
+      </div>
+      <div class="toolbar"><input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
+      <div class="card table-wrap"><table class="data"><thead><tr><th>Material</th><th class="right">Existencia</th><th class="right hide-mobile">Costo</th><th class="right">Precio</th><th class="right hide-mobile">Margen</th><th></th></tr></thead><tbody id="prod-body"></tbody></table></div>`;
+    const draw = () => {
+      const q = prodSearch.toLowerCase();
+      const list = products.filter((p) => !q || [p.name, p.sku, p.category].join(' ').toLowerCase().includes(q));
+      $('#prod-body').innerHTML = list.length ? list.map((p) => {
+        const margin = p.price > 0 ? Math.round(((p.price - p.cost) / p.price) * 100) : 0;
+        return `<tr class="click" data-id="${p.id}"><td><div style="font-weight:600">${esc(p.name)}</div><div class="small muted">${esc([p.sku, p.category].filter(Boolean).join(' · '))}</div></td>
+          <td class="right"><span class="badge ${p.stock <= p.min_stock ? 'low' : 'ok'}">${+p.stock} ${esc(p.unit || '')}</span></td>
+          <td class="right num hide-mobile">${money(p.cost)}</td><td class="right num">${money(p.price)}</td><td class="right num hide-mobile">${margin}%</td>
+          <td class="right" style="white-space:nowrap"><button class="btn sm" data-adj="${p.id}" title="Entrada o salida">±</button></td></tr>`;
+      }).join('') : `<tr><td colspan="6"><div class="empty">${products.length ? 'No hay resultados.' : 'Aún no hay materiales. Agrega el primero.'}</div></td></tr>`;
+      $$('#prod-body tr.click').forEach((tr) => (tr.onclick = (e) => { if (e.target.closest('[data-adj]')) return; productEditor(products.find((p) => p.id === +tr.dataset.id)); }));
+      $$('[data-adj]').forEach((b) => (b.onclick = () => stockAdjust(products.find((p) => p.id === +b.dataset.adj))));
+    };
+    draw();
+    $('.search', main).oninput = debounce((e) => { prodSearch = e.target.value; draw(); }, 120);
+    $('[data-new]', main).onclick = () => productEditor(null);
+  };
+
+  function productEditor(p) {
+    p = p || { unit: 'unidad' };
+    const buttons = [];
+    if (p.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox(`¿Eliminar "${p.name}" del inventario?`))) return false;
+      await api('products/' + p.id, { method: 'DELETE' }); invalidate('products'); toast('Eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, {
+      label: 'Guardar', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.name.trim()) throw new Error('Escribe el nombre');
+        if (p.id) await api('products/' + p.id, { method: 'PUT', body: f }); else await api('products', { method: 'POST', body: f });
+        invalidate('products'); toast('Guardado'); refresh();
+      },
+    });
+    modal({
+      title: p.id ? 'Editar material' : 'Nuevo material',
+      body: `<div class="form">
+        ${field('Nombre', 'name', p.name, 'text', 'required placeholder="Ej.: Plancha de Sheetrock 4x8"')}
+        <div class="row">${field('Código (opcional)', 'sku', p.sku)}${field('Categoría', 'category', p.category, 'text', 'list="prod-cats"')}${datalist('prod-cats', SERVICE_CATEGORIES)}</div>
+        <div class="row">${field('Costo (RD$)', 'cost', p.cost ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}${field('Precio de venta (RD$)', 'price', p.price ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}</div>
+        <div class="row">${field('Existencia', 'stock', p.stock ?? '', 'number', 'step="any" inputmode="decimal"')}${field('Avisar cuando queden', 'min_stock', p.min_stock ?? '', 'number', 'step="any" inputmode="decimal"')}${field('Unidad', 'unit', p.unit, 'text', 'list="units"')}${datalist('units', ['unidad', 'plancha', 'galón', 'cubeta', 'saco', 'pie', 'metro', 'm²', 'rollo', 'caja', 'libra', 'kit'])}</div>
+        ${area('Notas', 'notes', p.notes)}
+      </div>`,
+      buttons,
+    });
+  }
+
+  function stockAdjust(p) {
+    modal({
+      title: `Entrada / salida: ${p.name}`,
+      body: `<div class="form"><p class="muted small" style="margin:0">Existencia actual: <b>${+p.stock} ${esc(p.unit || '')}</b></p>
+        ${select('Movimiento', 'type', [['in', 'Entrada (compra o devolución)'], ['out', 'Salida (uso, pérdida)']], 'in')}
+        ${field('Cantidad', 'qty', '', 'number', 'min="0" step="any" inputmode="decimal" required')}
+        <label class="check"><input type="checkbox" name="expense"> Registrar la compra como gasto (cantidad × costo)</label></div>`,
+      buttons: [{ label: 'Cancelar' }, {
+        label: 'Aplicar', primary: true, onClick: async (d) => {
+          const f = formData(d); const q = +f.qty;
+          if (!q) throw new Error('Escribe la cantidad');
+          const stock = f.type === 'in' ? p.stock + q : p.stock - q;
+          await api('products/' + p.id, { method: 'PUT', body: { stock } });
+          if (f.type === 'in' && f.expense && p.cost > 0) await api('expenses', { method: 'POST', body: { date: today(), category: 'Materiales', description: `Compra: ${q} ${p.unit || ''} de ${p.name}`, amount: q * p.cost } });
+          invalidate('products'); toast(`Existencia: ${stock}`); refresh();
+        },
+      }],
+    });
+  }
+
+  // ================= MANTENIMIENTOS =================
+  const maintBadge = (m) => m.status === 'hecho' ? `<span class="badge hecho">Hecho</span>`
+    : m.due_date < today() ? `<span class="badge vencido">Vencido · ${dateFmt(m.due_date)}</span>` : `<span class="badge pendiente">${dateFmt(m.due_date)}</span>`;
+  let maintShowDone = false;
+  PAGES.mantenimientos = async (main) => {
+    const all = await api('maintenances');
+    const t = today(), soon = addDays(t, 30);
+    const pend = all.filter((m) => m.status !== 'hecho');
+    const groups = [
+      ['Vencidos', pend.filter((m) => m.due_date < t)],
+      ['Próximos 30 días', pend.filter((m) => m.due_date >= t && m.due_date <= soon)],
+      ['Más adelante', pend.filter((m) => m.due_date > soon)],
+    ];
+    if (maintShowDone) groups.push(['Hechos', all.filter((m) => m.status === 'hecho').sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''))]);
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Mantenimientos</h1><div class="muted small">Fechas programadas por cliente</div></div>
+        <div class="actions"><button class="btn" data-toggle>${maintShowDone ? 'Ocultar hechos' : 'Ver hechos'}</button><button class="btn primary" data-new>${icon('plus')}Programar</button></div></div>
+      ${groups.map(([title, list]) => list.length ? `<h3 style="margin:16px 0 8px">${title} <span class="muted">(${list.length})</span></h3>
+        <div class="card"><div class="list">${list.map((m) => `
+          <div class="item" data-id="${m.id}"><div class="main"><div class="title">${esc(m.title)}</div>
+            <div class="sub">${esc(m.client_name || 'Sin cliente')}${m.every_months ? ' · cada ' + m.every_months + ' mes(es)' : ''}</div></div>
+            <div class="end">${maintBadge(m)}</div></div>`).join('')}</div></div>` : '').join('') || '<div class="card"><div class="empty">No hay mantenimientos pendientes. Programa uno con el botón de arriba.</div></div>'}`;
+    $('[data-new]', main).onclick = () => maintEditor({});
+    $('[data-toggle]', main).onclick = () => { maintShowDone = !maintShowDone; refresh(); };
+    $$('.item[data-id]', main).forEach((el) => (el.onclick = () => maintEditor(all.find((m) => m.id === +el.dataset.id))));
+  };
+
+  async function maintEditor(m) {
+    const clients = await load('clients');
+    const buttons = [];
+    if (m.id) {
+      buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+        if (!(await confirmBox('¿Eliminar este mantenimiento?'))) return false;
+        await api('maintenances/' + m.id, { method: 'DELETE' }); toast('Eliminado'); refresh();
+      } });
+      if (m.client_phone) buttons.push({ label: 'Recordar por WhatsApp', icon: 'wa', keepOpen: true, onClick: () => {
+        window.open(waLink(m.client_phone, `Hola ${(m.client_name || '').split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}. Le recordamos que su mantenimiento "${m.title}" está programado para el ${dateFmt(m.due_date)}. ¿Le confirmamos la visita?`), '_blank');
+        api('whatsapp-log', { method: 'POST', body: { entity: 'mantenimiento', entity_id: m.id, detail: `Recordatorio a ${m.client_name}` } }).catch(() => {});
+      } });
+    }
+    buttons.push('spacer');
+    if (m.id && m.status !== 'hecho') buttons.push({ label: 'Marcar hecho', icon: 'check', onClick: async () => {
+      await api('maintenances/' + m.id, { method: 'PUT', body: { status: 'hecho' } });
+      toast(m.every_months ? 'Hecho. Se programó el siguiente.' : 'Marcado como hecho'); refresh();
+    } });
+    buttons.push({
+      label: 'Guardar', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.title.trim() || !f.due_date) throw new Error('Escribe qué mantenimiento es y la fecha');
+        if (m.id) await api('maintenances/' + m.id, { method: 'PUT', body: f }); else await api('maintenances', { method: 'POST', body: { ...f, status: 'pendiente' } });
+        toast('Guardado'); if (location.hash.startsWith('#/mantenimientos')) refresh(); else location.hash = '#/mantenimientos';
+      },
+    });
+    modal({
+      title: m.id ? 'Mantenimiento' : 'Programar mantenimiento',
+      body: `<div class="form">
+        ${select('Cliente', 'client_id', [['', 'Sin cliente'], ...clients.map((c) => [c.id, c.name])], m.client_id)}
+        ${field('¿Qué mantenimiento?', 'title', m.title, 'text', 'required list="maint-types" placeholder="Ej.: Limpieza de aire acondicionado"')}
+        ${datalist('maint-types', ['Limpieza de aire acondicionado', 'Revisión eléctrica', 'Revisión de planta eléctrica', 'Revisión de plomería', 'Impermeabilización de techo', 'Pintura', 'Mantenimiento general'])}
+        <div class="row">${field('Fecha', 'due_date', m.due_date || today(), 'date', 'required')}
+          ${select('Repetir', 'every_months', [[0, 'No se repite'], [1, 'Cada mes'], [2, 'Cada 2 meses'], [3, 'Cada 3 meses'], [4, 'Cada 4 meses'], [6, 'Cada 6 meses'], [12, 'Cada año']], m.every_months || 0)}</div>
+        ${area('Notas', 'notes', m.notes)}
+        ${m.status === 'hecho' ? `<p class="small muted">Hecho el ${dateTimeFmt(m.done_at)}</p>` : ''}
+      </div>`,
+      buttons,
+    });
+  }
+
+  // ================= GANANCIAS Y GASTOS =================
+  let period = 'mes', chartMode = 'mensual', customFrom = '', customTo = '';
+  function periodRange() {
+    const t = new Date(today() + 'T12:00:00');
+    if (period === 'semana') { const d = new Date(t); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return [iso(d), today()]; }
+    if (period === 'mes') return [today().slice(0, 8) + '01', today()];
+    if (period === 'mespasado') { const a = new Date(t.getFullYear(), t.getMonth() - 1, 1, 12), b = new Date(t.getFullYear(), t.getMonth(), 0, 12); return [iso(a), iso(b)]; }
+    if (period === 'anio') return [today().slice(0, 4) + '-01-01', today()];
+    return [customFrom || today().slice(0, 8) + '01', customTo || today()];
+  }
+  PAGES.ganancias = async (main) => {
+    const [from, to] = periodRange();
+    const [s, expenses] = await Promise.all([api(`stats?from=${from}&to=${to}`), api('expenses')]);
+    const exps = expenses.filter((e) => e.date >= from && e.date <= to);
+    const series = chartMode === 'mensual' ? s.monthly : s.weekly;
+    const max = Math.max(1, ...series.map((r) => Math.abs(r.profit)));
+    const label = (r) => chartMode === 'mensual'
+      ? new Date(r.k + '-15T12:00:00').toLocaleDateString('es-DO', { month: 'short' })
+      : new Date(r.start + 'T12:00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' });
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Ganancias</h1><div class="muted small">${dateFmt(from)} – ${dateFmt(to)}</div></div>
+        <div class="actions"><button class="btn primary" data-new-exp>${icon('plus')}Registrar gasto</button></div></div>
+      <div class="toolbar"><div class="tabs">${[['semana', 'Esta semana'], ['mes', 'Este mes'], ['mespasado', 'Mes pasado'], ['anio', 'Este año'], ['rango', 'Fechas…']].map(([k, t]) => `<button data-period="${k}" class="${period === k ? 'active' : ''}">${t}</button>`).join('')}</div>
+        ${period === 'rango' ? `<input type="date" data-from value="${from}" style="width:auto"><input type="date" data-to value="${to}" style="width:auto">` : ''}</div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Facturado (${s.invoices.count})</div><div class="value">${money(s.invoices.billed)}</div></div>
+        <div class="card kpi"><div class="label">Cobrado</div><div class="value" style="color:var(--green)">${money(s.invoices.collected)}</div></div>
+        <div class="card kpi"><div class="label">Por cobrar</div><div class="value">${money(s.invoices.pending)}</div></div>
+        <div class="card kpi"><div class="label">Costos de trabajos</div><div class="value">${money(s.invoices.cost)}</div></div>
+        <div class="card kpi"><div class="label">Gastos</div><div class="value">${money(s.expenses)}</div></div>
+        <div class="card kpi"><div class="label">Ganancia neta</div><div class="value gold" style="${s.profit < 0 ? 'color:var(--red)' : ''}">${money(s.profit)}</div></div>
+      </div>
+      <p class="small muted" style="margin:-4px 0 14px">Ganancia neta = facturado sin ITBIS − costo de materiales y servicios − gastos. Las facturas anuladas no cuentan.</p>
+      <div class="grid two">
+        <div class="card"><div class="card-head"><h2>Ganancia ${chartMode === 'mensual' ? 'por mes' : 'por semana'}</h2>
+          <div class="tabs"><button data-chart="semanal" class="${chartMode === 'semanal' ? 'active' : ''}">Semanas</button><button data-chart="mensual" class="${chartMode === 'mensual' ? 'active' : ''}">Meses</button></div></div>
+          ${series.length ? `<div class="chart">${series.map((r) => `<div class="bar" title="${esc(label(r))}: ${money(r.profit)}"><small class="num">${moneyShort(r.profit)}</small><i class="${r.profit < 0 ? 'neg' : ''}" style="height:${Math.max(2, (Math.abs(r.profit) / max) * 130)}px"></i><small>${esc(label(r))}</small></div>`).join('')}</div>` : '<div class="empty">Todavía no hay facturas para graficar.</div>'}
+        </div>
+        <div class="card"><div class="card-head"><h2>Servicios más vendidos</h2></div>
+          <div class="list">${s.topServices.length ? s.topServices.map((t) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Cantidad: ${+t.qty}</div></div><div class="end num"><b>${money(t.income)}</b></div></div>`).join('') : '<div class="empty">Sin servicios en este período.</div>'}</div></div>
+      </div>
+      <h3 style="margin:20px 0 8px">Gastos del período</h3>
+      <div class="card"><div class="list">${exps.length ? exps.map((e) => `
+        <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">Sin gastos registrados en este período.</div>'}</div></div>`;
+    $$('[data-period]', main).forEach((b) => (b.onclick = () => { period = b.dataset.period; refresh(); }));
+    $$('[data-chart]', main).forEach((b) => (b.onclick = () => { chartMode = b.dataset.chart; refresh(); }));
+    const f = $('[data-from]', main), t = $('[data-to]', main);
+    if (f) f.onchange = t.onchange = () => { customFrom = f.value; customTo = t.value; refresh(); };
+    $('[data-new-exp]', main).onclick = () => expenseEditor({});
+    $$('[data-exp]', main).forEach((el) => (el.onclick = () => expenseEditor(expenses.find((e) => e.id === +el.dataset.exp))));
+  };
+
+  function expenseEditor(e) {
+    const buttons = [];
+    if (e.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox('¿Eliminar este gasto?'))) return false;
+      await api('expenses/' + e.id, { method: 'DELETE' }); toast('Eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, {
+      label: 'Guardar', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.description.trim() || !(+f.amount)) throw new Error('Escribe la descripción y el monto');
+        if (e.id) await api('expenses/' + e.id, { method: 'PUT', body: f }); else await api('expenses', { method: 'POST', body: f });
+        toast('Gasto guardado'); refresh();
+      },
+    });
+    modal({
+      title: e.id ? 'Editar gasto' : 'Registrar gasto',
+      body: `<div class="form">
+        ${field('Descripción', 'description', e.description, 'text', 'required placeholder="Ej.: Gasolina camioneta"')}
+        <div class="row">${field('Monto (RD$)', 'amount', e.amount ?? '', 'number', 'min="0" step="0.01" inputmode="decimal" required')}${field('Fecha', 'date', e.date || today(), 'date')}</div>
+        ${field('Categoría', 'category', e.category, 'text', 'list="exp-cats"')}${datalist('exp-cats', EXPENSE_CATEGORIES)}
+      </div>`,
+      buttons,
+    });
+  }
+
+  // ================= ACTIVIDAD =================
+  let actUser = '';
+  PAGES.actividad = async (main) => {
+    const [rows, users] = await Promise.all([api('activity?limit=300' + (actUser ? '&user=' + actUser : '')), isAdmin() ? api('users') : Promise.resolve([])]);
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Actividad</h1><div class="muted small">Quién hizo qué y cuándo</div></div>
+        ${users.length ? `<select data-user style="width:auto">${[['', 'Todos los usuarios'], ...users.map((u) => [u.id, u.name])].map(([v, t]) => `<option value="${v}" ${String(v) === String(actUser) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}</div>
+      <div class="card"><div class="list activity">${activityRows(rows)}</div></div>`;
+    const sel = $('[data-user]', main);
+    if (sel) sel.onchange = () => { actUser = sel.value; refresh(); };
+  };
+
+  // ================= USUARIOS =================
+  PAGES.usuarios = async (main) => {
+    if (!isAdmin()) { main.innerHTML = '<div class="empty">Solo los administradores pueden ver esta sección.</div>'; return; }
+    const users = await api('users');
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Usuarios</h1><div class="muted small">Cada persona entra con su usuario y queda registrado lo que hace</div></div>
+        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo usuario</button></div></div>
+      <div class="card"><div class="list">${users.map((u) => `
+        <div class="item" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><div class="avatar">${esc(initials(u.name))}</div>
+          <div class="main"><div class="title">${esc(u.name)}</div><div class="sub">@${esc(u.username)}</div></div>
+          <div class="end"><span class="badge ${u.role === 'admin' ? 'pendiente' : 'neutral'}">${u.role === 'admin' ? 'Administrador' : 'Empleado'}</span>${u.active ? '' : '<span class="badge anulada">Desactivado</span>'}</div></div>`).join('')}</div></div>
+      <p class="small muted">Los <b>empleados</b> pueden crear y editar clientes, servicios, materiales, facturas y mantenimientos. Solo los <b>administradores</b> pueden eliminar, cambiar los datos de la empresa y gestionar usuarios.</p>`;
+    $('[data-new]', main).onclick = () => userEditor(null);
+    $$('.item[data-id]', main).forEach((el) => (el.onclick = () => userEditor(users.find((u) => u.id === +el.dataset.id))));
+  };
+  function userEditor(u) {
+    modal({
+      title: u ? `Editar a ${u.name}` : 'Nuevo usuario',
+      body: `<div class="form">
+        ${field('Nombre completo', 'name', u?.name, 'text', 'required')}
+        ${u ? `<p class="small muted" style="margin:0">Usuario: <b>@${esc(u.username)}</b></p>` : field('Usuario (para entrar)', 'username', '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
+        ${select('Rol', 'role', [['empleado', 'Empleado'], ['admin', 'Administrador']], u?.role || 'empleado')}
+        ${field(u ? 'Nueva clave (déjala vacía para no cambiarla)' : 'Clave (mínimo 6 caracteres)', 'password', '', 'password', 'autocomplete="new-password"')}
+        ${u ? `<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> Activo (puede entrar)</label>` : ''}
+      </div>`,
+      buttons: [{ label: 'Cancelar' }, {
+        label: 'Guardar', primary: true, onClick: async (d) => {
+          const f = formData(d);
+          if (u) await api('users/' + u.id, { method: 'PUT', body: f }); else await api('users', { method: 'POST', body: f });
+          toast('Usuario guardado'); refresh();
+        },
+      }],
+    });
+  }
+
+  // ================= AJUSTES =================
+  PAGES.ajustes = async (main) => {
+    const s = await api('settings');
+    const admin = isAdmin();
+    main.innerHTML = `
+      <div class="page-head"><h1>Ajustes</h1></div>
+      <div class="grid two">
+        <div class="card pad"><h2 style="margin-bottom:12px">Apariencia e instalación</h2>
+          <div class="form">
+            <div class="tabs">${THEMES.map((t) => `<button data-set-theme="${t}" class="${currentTheme() === t ? 'active' : ''}">${themeName[t]}</button>`).join('')}</div>
+            <p class="small muted" style="margin:0">"Automático" usa el modo del celular o la computadora.</p>
+            <button class="btn" data-install-any>${icon('download')}Instalar la app en este equipo</button>
+          </div></div>
+        <div class="card pad"><h2 style="margin-bottom:12px">Mi clave</h2>
+          <form class="form" data-pass>${field('Clave actual', 'current', '', 'password', 'autocomplete="current-password" required')}${field('Clave nueva', 'password', '', 'password', 'autocomplete="new-password" minlength="6" required')}
+          <button class="btn">Cambiar clave</button></form></div>
+      </div>
+      <div class="card pad" style="margin-top:14px"><h2 style="margin-bottom:4px">Datos de la empresa</h2><p class="small muted" style="margin:0 0 12px">Aparecen en las facturas, cotizaciones y mensajes.${admin ? '' : ' Solo un administrador los puede cambiar.'}</p>
+        <form class="form" data-company>
+          <div class="row">${field('Nombre', 'company_name', s.company_name)}${field('RNC', 'company_rnc', s.company_rnc)}</div>
+          <div class="row">${field('Teléfono', 'company_phone', s.company_phone, 'tel')}${field('Correo', 'company_email', s.company_email, 'email')}</div>
+          ${field('Dirección', 'company_address', s.company_address)}
+          <div class="row">${field('ITBIS (%)', 'tax_rate', s.tax_rate, 'number', 'min="0" step="0.01"')}${field('Pie de la factura', 'invoice_footer', s.invoice_footer)}</div>
+          ${field('Saludo para las ofertas por WhatsApp ({cliente} se cambia por el nombre)', 'offer_message', s.offer_message)}
+          ${admin ? '<div><button class="btn primary">Guardar datos</button></div>' : ''}
+        </form></div>`;
+    if (!admin) $$('[data-company] input', main).forEach((i) => (i.disabled = true));
+    $$('[data-set-theme]', main).forEach((b) => (b.onclick = () => { setTheme(b.dataset.setTheme); $$('[data-set-theme]').forEach((x) => x.classList.toggle('active', x === b)); }));
+    $('[data-install-any]', main).onclick = installApp;
+    $('[data-pass]', main).onsubmit = guard(async (e) => { e.preventDefault(); await api('me', { method: 'PUT', body: formData(e.target) }); e.target.reset(); toast('Clave cambiada'); });
+    $('[data-company]', main).onsubmit = guard(async (e) => {
+      e.preventDefault(); await api('settings', { method: 'PUT', body: formData(e.target) });
+      state.settings = await api('settings'); toast('Datos guardados');
+    });
+  };
+
+  boot();
+})();

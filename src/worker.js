@@ -1,0 +1,612 @@
+// SEGEMAT · API en Cloudflare Workers + D1
+// Las páginas (carpeta /public) se sirven como assets estáticos; aquí solo vive /api/*.
+
+import { SCHEMA } from './schema.js';
+
+const SESSION_DAYS = 30;
+
+// Crea las tablas la primera vez (una vez por instancia del Worker)
+let schemaReady = null;
+function ensureSchema(env) {
+  if (!schemaReady) {
+    const stmts = SCHEMA.split(';').map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s));
+    schemaReady = env.DB.batch(stmts).catch((e) => { schemaReady = null; throw e; });
+  }
+  return schemaReady;
+}
+const PBKDF2_ITER = 100000;
+
+// ---------- utilidades ----------
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
+  });
+const err = (message, status = 400) => json({ error: message }, status);
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const randomToken = (bytes = 24) =>
+  [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+async function hashPassword(password, saltB64) {
+  const salt = saltB64 ? unb64(saltB64) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITER }, key, 256);
+  return `pbkdf2$${PBKDF2_ITER}$${b64(salt)}$${b64(bits)}`;
+}
+async function verifyPassword(password, stored) {
+  const [, , salt, hash] = String(stored).split('$');
+  const again = await hashPassword(password, salt);
+  const a = again.split('$')[3];
+  if (a.length !== hash.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ hash.charCodeAt(i);
+  return diff === 0;
+}
+
+const num = (v, def = 0) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+};
+const str = (v, max = 2000) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
+const round2 = (n) => Math.round(n * 100) / 100;
+const today = () => new Date().toISOString().slice(0, 10);
+
+function getCookie(req, name) {
+  const c = req.headers.get('cookie') || '';
+  const m = c.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
+  return m ? m[1] : null;
+}
+
+async function logActivity(env, user, action, entity, entityId, detail) {
+  await env.DB.prepare(
+    'INSERT INTO activity (user_id, user_name, action, entity, entity_id, detail) VALUES (?,?,?,?,?,?)'
+  ).bind(user?.id ?? null, user?.name ?? 'sistema', action, entity, entityId ?? null, detail ?? null).run();
+}
+
+// ---------- sesión ----------
+async function currentUser(req, env) {
+  const token = getCookie(req, 'sid');
+  if (!token) return null;
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.username, u.name, u.role, u.active FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ? AND s.expires_at > datetime('now')`
+  ).bind(token).first();
+  if (!row || !row.active) return null;
+  return row;
+}
+
+function sessionCookie(token, maxAge) {
+  return `sid=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+async function createSession(env, userId) {
+  const token = randomToken(32);
+  await env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', ?))`)
+    .bind(token, userId, `+${SESSION_DAYS} days`).run();
+  await env.DB.prepare(`DELETE FROM sessions WHERE expires_at < datetime('now')`).run();
+  return token;
+}
+
+// ---------- CRUD genérico ----------
+const TABLES = {
+  products: {
+    label: 'producto',
+    fields: { name: str, sku: str, category: str, unit: str, cost: num, price: num, stock: num, min_stock: num, notes: str },
+    required: ['name'],
+    order: 'name COLLATE NOCASE',
+  },
+  services: {
+    label: 'servicio',
+    fields: {
+      name: str, category: str, description: str, price: num,
+      offer_price: (v) => (v === '' || v === null || v === undefined ? null : num(v)),
+      offer_until: str, cost: num, active: (v) => (v === false || v === 0 || v === '0' ? 0 : 1),
+    },
+    required: ['name'],
+    order: 'active DESC, name COLLATE NOCASE',
+  },
+  clients: {
+    label: 'cliente',
+    fields: {
+      name: str, phone: str, email: str, rnc: str, address: str, notes: str,
+      lat: (v) => (v === '' || v === null || v === undefined ? null : num(v, null)),
+      lng: (v) => (v === '' || v === null || v === undefined ? null : num(v, null)),
+    },
+    required: ['name'],
+    order: 'name COLLATE NOCASE',
+  },
+  expenses: {
+    label: 'gasto',
+    fields: { date: str, category: str, description: str, amount: num },
+    required: ['description', 'date'],
+    order: 'date DESC, id DESC',
+    owner: true,
+  },
+  maintenances: {
+    label: 'mantenimiento',
+    fields: { client_id: (v) => (v ? num(v) : null), title: str, notes: str, due_date: str, every_months: (v) => Math.max(0, Math.round(num(v))), status: str },
+    required: ['title', 'due_date'],
+    order: "CASE status WHEN 'pendiente' THEN 0 ELSE 1 END, due_date",
+    owner: true,
+    select: `SELECT m.*, c.name AS client_name, c.phone AS client_phone, c.address AS client_address FROM maintenances m LEFT JOIN clients c ON c.id = m.client_id`,
+  },
+};
+
+function pick(def, body, partial) {
+  const out = {};
+  for (const [k, fn] of Object.entries(def.fields)) {
+    if (body[k] !== undefined) out[k] = fn(body[k]);
+    else if (!partial && (fn === num)) out[k] = 0;
+  }
+  for (const r of def.required) {
+    if (!partial && (out[r] === null || out[r] === undefined || out[r] === '')) throw new HttpError(400, `Falta el campo: ${r}`);
+  }
+  return out;
+}
+
+async function crud(req, env, user, table, id) {
+  const def = TABLES[table];
+  const method = req.method;
+  if (method === 'GET' && !id) {
+    const base = def.select || `SELECT * FROM ${table}`;
+    const { results } = await env.DB.prepare(`${base} ORDER BY ${def.order}`).all();
+    return json(results);
+  }
+  if (method === 'GET') {
+    const base = def.select ? `${def.select} WHERE m.id = ?` : `SELECT * FROM ${table} WHERE id = ?`;
+    const row = await env.DB.prepare(base).bind(id).first();
+    return row ? json(row) : err('No encontrado', 404);
+  }
+  if (method === 'POST') {
+    const data = pick(def, await req.json(), false);
+    if (def.owner) data.created_by = user.id;
+    const keys = Object.keys(data);
+    const res = await env.DB.prepare(
+      `INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')}) RETURNING id`
+    ).bind(...keys.map((k) => data[k])).first();
+    await logActivity(env, user, 'creó', def.label, res.id, data.name || data.title || data.description);
+    return json({ id: res.id }, 201);
+  }
+  if (method === 'PUT' && id) {
+    const data = pick(def, await req.json(), true);
+    const keys = Object.keys(data);
+    if (!keys.length) return err('Nada que actualizar');
+    const before = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+    if (!before) return err('No encontrado', 404);
+    await env.DB.prepare(
+      `UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`
+    ).bind(...keys.map((k) => data[k]), id).run();
+    const changes = keys.filter((k) => String(before[k] ?? '') !== String(data[k] ?? ''))
+      .map((k) => `${k}: ${before[k] ?? '—'} → ${data[k] ?? '—'}`).join('; ');
+    await logActivity(env, user, 'editó', def.label, id, `${before.name || before.title || before.description}${changes ? ' (' + changes + ')' : ''}`);
+
+    // Mantenimiento periódico: al marcarlo hecho se programa el siguiente
+    if (table === 'maintenances' && data.status === 'hecho' && before.status !== 'hecho') {
+      await env.DB.prepare(`UPDATE maintenances SET done_at = datetime('now') WHERE id = ?`).bind(id).run();
+      if (before.every_months > 0) {
+        const next = new Date(before.due_date + 'T12:00:00Z');
+        next.setUTCMonth(next.getUTCMonth() + before.every_months);
+        await env.DB.prepare(
+          `INSERT INTO maintenances (client_id, title, notes, due_date, every_months, created_by) VALUES (?,?,?,?,?,?)`
+        ).bind(before.client_id, before.title, before.notes, next.toISOString().slice(0, 10), before.every_months, user.id).run();
+      }
+    }
+    return json({ ok: true });
+  }
+  if (method === 'DELETE' && id) {
+    const before = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+    if (!before) return err('No encontrado', 404);
+    await env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run();
+    await logActivity(env, user, 'eliminó', def.label, id, before.name || before.title || before.description);
+    return json({ ok: true });
+  }
+  return err('Método no permitido', 405);
+}
+
+// ---------- facturas y cotizaciones ----------
+async function nextNumber(env, kind) {
+  const prefix = kind === 'cotizacion' ? 'COT' : 'FAC';
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n, MAX(id) AS m FROM invoices WHERE kind = ?`).bind(kind).first();
+  const last = await env.DB.prepare(`SELECT number FROM invoices WHERE kind = ? ORDER BY id DESC LIMIT 1`).bind(kind).first();
+  const lastN = last ? parseInt(String(last.number).replace(/\D/g, ''), 10) || row.n : 0;
+  return `${prefix}-${String(lastN + 1).padStart(5, '0')}`;
+}
+
+function cleanItems(items) {
+  if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Agrega al menos una línea');
+  return items.map((it) => ({
+    item_type: ['servicio', 'producto', 'otro'].includes(it.item_type) ? it.item_type : 'otro',
+    ref_id: it.ref_id ? num(it.ref_id) : null,
+    description: str(it.description, 500) || 'Sin descripción',
+    qty: num(it.qty, 1),
+    unit_price: num(it.unit_price),
+    unit_cost: num(it.unit_cost),
+  }));
+}
+
+function totals(items, discount, taxRate) {
+  const subtotal = round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0));
+  const disc = round2(Math.min(num(discount), subtotal));
+  const tax = round2((subtotal - disc) * (num(taxRate) / 100));
+  const total = round2(subtotal - disc + tax);
+  const cost = round2(items.reduce((s, i) => s + i.qty * i.unit_cost, 0));
+  return { subtotal, discount: disc, tax, total, cost_total: cost };
+}
+
+// Ajusta el inventario: sign = -1 descuenta, +1 devuelve
+function stockStatements(env, items, sign) {
+  return items
+    .filter((i) => i.item_type === 'producto' && i.ref_id)
+    .map((i) => env.DB.prepare(`UPDATE products SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?`).bind(sign * i.qty, i.ref_id));
+}
+const affectsStock = (inv) => inv.kind === 'factura' && inv.status !== 'anulada';
+
+async function loadInvoice(env, id) {
+  const inv = await env.DB.prepare(
+    `SELECT i.*, c.name AS client_name, c.phone AS client_phone, c.email AS client_email, c.address AS client_address, c.rnc AS client_rnc, u.name AS created_by_name
+     FROM invoices i LEFT JOIN clients c ON c.id = i.client_id LEFT JOIN users u ON u.id = i.created_by WHERE i.id = ?`
+  ).bind(id).first();
+  if (!inv) return null;
+  const { results } = await env.DB.prepare(`SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id`).bind(id).all();
+  inv.items = results;
+  return inv;
+}
+
+async function invoices(req, env, user, id, action) {
+  const url = new URL(req.url);
+  if (req.method === 'GET' && !id) {
+    const kind = url.searchParams.get('kind') || 'factura';
+    const { results } = await env.DB.prepare(
+      `SELECT i.id, i.kind, i.number, i.date, i.due_date, i.status, i.total, i.paid_at, i.client_id, c.name AS client_name, c.phone AS client_phone
+       FROM invoices i LEFT JOIN clients c ON c.id = i.client_id WHERE i.kind = ? ORDER BY i.date DESC, i.id DESC`
+    ).bind(kind).all();
+    return json(results);
+  }
+  if (req.method === 'GET') {
+    const inv = await loadInvoice(env, id);
+    return inv ? json(inv) : err('No encontrada', 404);
+  }
+
+  if (req.method === 'POST' && !id) {
+    const body = await req.json();
+    const kind = body.kind === 'cotizacion' ? 'cotizacion' : 'factura';
+    const items = cleanItems(body.items);
+    const t = totals(items, body.discount, body.tax_rate);
+    const number = await nextNumber(env, kind);
+    const status = kind === 'factura' && body.status === 'cobrada' ? 'cobrada' : 'pendiente';
+    const res = await env.DB.prepare(
+      `INSERT INTO invoices (kind, number, client_id, date, due_date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, paid_at, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
+    ).bind(kind, number, body.client_id ? num(body.client_id) : null, str(body.date) || today(), str(body.due_date), status,
+      t.subtotal, t.discount, num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), randomToken(16),
+      status === 'cobrada' ? today() : null, user.id).first();
+    const stmts = items.map((i) => env.DB.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
+    ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
+    if (kind === 'factura') stmts.push(...stockStatements(env, items, -1));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'creó', kind === 'factura' ? 'factura' : 'cotización', res.id, `${number} · RD$ ${t.total}`);
+    return json({ id: res.id, number }, 201);
+  }
+
+  const inv = await loadInvoice(env, id);
+  if (!inv) return err('No encontrada', 404);
+  const label = inv.kind === 'factura' ? 'factura' : 'cotización';
+
+  // Cambiar estado (pendiente / cobrada / anulada)
+  if (req.method === 'POST' && action === 'status') {
+    const { status } = await req.json();
+    if (!['pendiente', 'cobrada', 'anulada'].includes(status)) return err('Estado inválido');
+    const stmts = [env.DB.prepare(`UPDATE invoices SET status = ?, paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
+      .bind(status, status === 'cobrada' ? (inv.paid_at || today()) : null, id)];
+    const before = affectsStock(inv), after = affectsStock({ ...inv, status });
+    if (before && !after) stmts.push(...stockStatements(env, inv.items, +1));
+    if (!before && after) stmts.push(...stockStatements(env, inv.items, -1));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'cambió estado', label, id, `${inv.number}: ${inv.status} → ${status}`);
+    return json({ ok: true });
+  }
+
+  // Convertir cotización en factura
+  if (req.method === 'POST' && action === 'convert') {
+    if (inv.kind !== 'cotizacion') return err('Solo las cotizaciones se pueden convertir');
+    const number = await nextNumber(env, 'factura');
+    const res = await env.DB.prepare(
+      `INSERT INTO invoices (kind, number, client_id, date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, created_by)
+       VALUES ('factura',?,?,?,'pendiente',?,?,?,?,?,?,?,?,?) RETURNING id`
+    ).bind(number, inv.client_id, today(), inv.subtotal, inv.discount, inv.tax_rate, inv.tax, inv.total, inv.cost_total,
+      inv.notes ? `${inv.notes} (de ${inv.number})` : `De la cotización ${inv.number}`, randomToken(16), user.id).first();
+    const stmts = inv.items.map((i) => env.DB.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
+    ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
+    stmts.push(...stockStatements(env, inv.items, -1));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'convirtió', 'cotización', id, `${inv.number} → ${number}`);
+    return json({ id: res.id, number }, 201);
+  }
+
+  if (req.method === 'PUT') {
+    const body = await req.json();
+    const items = cleanItems(body.items);
+    const t = totals(items, body.discount, body.tax_rate);
+    const stmts = [];
+    if (affectsStock(inv)) stmts.push(...stockStatements(env, inv.items, +1));
+    stmts.push(env.DB.prepare(
+      `UPDATE invoices SET client_id = ?, date = ?, due_date = ?, subtotal = ?, discount = ?, tax_rate = ?, tax = ?, total = ?, cost_total = ?, notes = ?, updated_at = datetime('now') WHERE id = ?`
+    ).bind(body.client_id ? num(body.client_id) : null, str(body.date) || inv.date, str(body.due_date), t.subtotal, t.discount,
+      num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), id));
+    stmts.push(env.DB.prepare(`DELETE FROM invoice_items WHERE invoice_id = ?`).bind(id));
+    stmts.push(...items.map((i) => env.DB.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
+    ).bind(id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost)));
+    if (affectsStock(inv)) stmts.push(...stockStatements(env, items, -1));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'editó', label, id, `${inv.number} · RD$ ${inv.total} → RD$ ${t.total}`);
+    return json({ ok: true });
+  }
+
+  if (req.method === 'DELETE') {
+    if (user.role !== 'admin') return err('Solo un administrador puede eliminar facturas', 403);
+    const stmts = [];
+    if (affectsStock(inv)) stmts.push(...stockStatements(env, inv.items, +1));
+    stmts.push(env.DB.prepare(`DELETE FROM invoice_items WHERE invoice_id = ?`).bind(id));
+    stmts.push(env.DB.prepare(`DELETE FROM invoices WHERE id = ?`).bind(id));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'eliminó', label, id, `${inv.number} · RD$ ${inv.total}`);
+    return json({ ok: true });
+  }
+  return err('Método no permitido', 405);
+}
+
+// ---------- reportes ----------
+async function stats(req, env) {
+  const url = new URL(req.url);
+  const from = url.searchParams.get('from') || today().slice(0, 8) + '01';
+  const to = url.searchParams.get('to') || today();
+
+  const inv = await env.DB.prepare(
+    `SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS billed, COALESCE(SUM(tax),0) AS tax,
+            COALESCE(SUM(subtotal - discount),0) AS net, COALESCE(SUM(cost_total),0) AS cost,
+            COALESCE(SUM(CASE WHEN status='cobrada' THEN total END),0) AS collected,
+            COALESCE(SUM(CASE WHEN status='pendiente' THEN total END),0) AS pending
+     FROM invoices WHERE kind='factura' AND status != 'anulada' AND date BETWEEN ? AND ?`
+  ).bind(from, to).first();
+  const exp = await env.DB.prepare(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE date BETWEEN ? AND ?`).bind(from, to).first();
+  const { results: topServices } = await env.DB.prepare(
+    `SELECT it.description, SUM(it.qty) AS qty, SUM(it.qty*it.unit_price) AS income
+     FROM invoice_items it JOIN invoices i ON i.id = it.invoice_id
+     WHERE i.kind='factura' AND i.status!='anulada' AND it.item_type='servicio' AND i.date BETWEEN ? AND ?
+     GROUP BY it.description ORDER BY income DESC LIMIT 8`
+  ).bind(from, to).all();
+
+  // serie: últimas 8 semanas y últimos 12 meses (ganancia neta)
+  const { results: weekly } = await env.DB.prepare(
+    `SELECT strftime('%Y-%W', date) AS k, MIN(date) AS start, SUM(subtotal - discount - cost_total) AS profit, SUM(total) AS billed
+     FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= date('now','-56 days') GROUP BY k ORDER BY k`
+  ).all();
+  const { results: weeklyExp } = await env.DB.prepare(
+    `SELECT strftime('%Y-%W', date) AS k, SUM(amount) AS amount FROM expenses WHERE date >= date('now','-56 days') GROUP BY k`
+  ).all();
+  const { results: monthly } = await env.DB.prepare(
+    `SELECT strftime('%Y-%m', date) AS k, SUM(subtotal - discount - cost_total) AS profit, SUM(total) AS billed
+     FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= date('now','start of month','-11 months') GROUP BY k ORDER BY k`
+  ).all();
+  const { results: monthlyExp } = await env.DB.prepare(
+    `SELECT strftime('%Y-%m', date) AS k, SUM(amount) AS amount FROM expenses WHERE date >= date('now','start of month','-11 months') GROUP BY k`
+  ).all();
+  const sub = (rows, exps) => rows.map((r) => ({ ...r, profit: round2(r.profit - (exps.find((e) => e.k === r.k)?.amount || 0)) }));
+
+  return json({
+    from, to,
+    invoices: inv,
+    expenses: exp.total,
+    profit: round2(inv.net - inv.cost - exp.total),
+    topServices,
+    weekly: sub(weekly, weeklyExp),
+    monthly: sub(monthly, monthlyExp),
+  });
+}
+
+async function dashboard(env) {
+  const q = (sql, ...b) => env.DB.prepare(sql).bind(...b);
+  const monthStart = today().slice(0, 8) + '01';
+  const [month, pending, lowStock, maint, recent, counts] = await env.DB.batch([
+    q(`SELECT COALESCE(SUM(total),0) AS billed, COALESCE(SUM(subtotal-discount-cost_total),0) AS gross FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= ?`, monthStart),
+    q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM invoices WHERE kind='factura' AND status='pendiente'`),
+    q(`SELECT id, name, stock, min_stock, unit FROM products WHERE stock <= min_stock ORDER BY stock - min_stock LIMIT 6`),
+    q(`SELECT m.id, m.title, m.due_date, c.name AS client_name FROM maintenances m LEFT JOIN clients c ON c.id=m.client_id WHERE m.status='pendiente' AND m.due_date <= date('now','+14 days') ORDER BY m.due_date LIMIT 6`),
+    q(`SELECT * FROM activity ORDER BY id DESC LIMIT 8`),
+    q(`SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM services WHERE active=1) AS services, (SELECT COUNT(*) FROM products) AS products`),
+  ]);
+  const exp = await q(`SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date >= ?`, monthStart).first();
+  return json({
+    month: { billed: month.results[0].billed, profit: round2(month.results[0].gross - exp.t) },
+    pending: pending.results[0],
+    lowStock: lowStock.results,
+    maintenances: maint.results,
+    activity: recent.results,
+    counts: counts.results[0],
+  });
+}
+
+// ---------- ajustes y usuarios ----------
+const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message'];
+async function getSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const s = {
+    company_name: 'SEGEMAT S.R.L.', company_rnc: '', company_phone: '', company_email: '', company_address: '',
+    tax_rate: '18', invoice_footer: 'Gracias por preferirnos.',
+    offer_message: '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:',
+  };
+  for (const r of results) s[r.key] = r.value;
+  return s;
+}
+
+async function users(req, env, user, id) {
+  if (user.role !== 'admin') return err('Solo un administrador puede gestionar usuarios', 403);
+  if (req.method === 'GET') {
+    const { results } = await env.DB.prepare('SELECT id, username, name, role, active, created_at FROM users ORDER BY name').all();
+    return json(results);
+  }
+  const body = await req.json().catch(() => ({}));
+  const role = body.role === 'admin' ? 'admin' : 'empleado';
+  if (req.method === 'POST') {
+    const username = str(body.username, 60)?.toLowerCase();
+    if (!username || !str(body.name) || !body.password || String(body.password).length < 6) return err('Usuario, nombre y una clave de al menos 6 caracteres son obligatorios');
+    const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
+    if (exists) return err('Ese usuario ya existe');
+    const res = await env.DB.prepare('INSERT INTO users (username, name, password_hash, role) VALUES (?,?,?,?) RETURNING id')
+      .bind(username, str(body.name), await hashPassword(String(body.password)), role).first();
+    await logActivity(env, user, 'creó', 'usuario', res.id, `${username} (${role})`);
+    return json({ id: res.id }, 201);
+  }
+  if (req.method === 'PUT' && id) {
+    const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+    if (!target) return err('No encontrado', 404);
+    const active = body.active === false || body.active === 0 ? 0 : 1;
+    if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
+    await env.DB.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').bind(str(body.name) || target.name, role, active, id).run();
+    if (body.password) {
+      if (String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
+      await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(String(body.password)), id).run();
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+    }
+    if (!active) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+    await logActivity(env, user, 'editó', 'usuario', id, `${target.username}: ${role}${active ? '' : ', desactivado'}${body.password ? ', clave cambiada' : ''}`);
+    return json({ ok: true });
+  }
+  return err('Método no permitido', 405);
+}
+
+// ---------- router ----------
+async function api(req, env) {
+  const url = new URL(req.url);
+  const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+  const [resource, id, action] = parts;
+
+  // CSRF básico: las escrituras deben venir del mismo origen
+  if (req.method !== 'GET') {
+    const origin = req.headers.get('origin');
+    if (origin && origin !== url.origin) return err('Origen no permitido', 403);
+  }
+
+  // Públicos
+  if (resource === 'public' && id === 'invoice' && action) {
+    const row = await env.DB.prepare('SELECT id FROM invoices WHERE public_token = ?').bind(action).first();
+    if (!row) return err('No encontrada', 404);
+    const inv = await loadInvoice(env, row.id);
+    for (const it of inv.items) delete it.unit_cost;
+    delete inv.cost_total; delete inv.created_by; delete inv.created_by_name;
+    return json({ invoice: inv, settings: await getSettings(env) });
+  }
+  if (resource === 'setup') {
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+    if (req.method === 'GET') return json({ needsSetup: count.n === 0 });
+    if (count.n > 0) return err('La app ya está configurada', 403);
+    const body = await req.json();
+    const username = str(body.username, 60)?.toLowerCase();
+    if (!username || !str(body.name) || !body.password || String(body.password).length < 6) return err('Usuario, nombre y una clave de al menos 6 caracteres son obligatorios');
+    const res = await env.DB.prepare(`INSERT INTO users (username, name, password_hash, role) VALUES (?,?,?,'admin') RETURNING id`)
+      .bind(username, str(body.name), await hashPassword(String(body.password))).first();
+    if (str(body.company_name)) await env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('company_name', ?)`).bind(str(body.company_name)).run();
+    const token = await createSession(env, res.id);
+    await logActivity(env, { id: res.id, name: str(body.name) }, 'configuró', 'app', null, 'Primer administrador creado');
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  }
+  if (resource === 'login' && req.method === 'POST') {
+    const body = await req.json();
+    const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(String(body.username || '').trim().toLowerCase()).first();
+    if (!u || !u.active || !(await verifyPassword(String(body.password || ''), u.password_hash))) {
+      await new Promise((r) => setTimeout(r, 400));
+      return err('Usuario o clave incorrectos', 401);
+    }
+    const token = await createSession(env, u.id);
+    await logActivity(env, u, 'inició sesión', null, u.id, null);
+    return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  }
+
+  const user = await currentUser(req, env);
+  if (!user) return err('Inicia sesión', 401);
+
+  switch (resource) {
+    case 'logout': {
+      await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(getCookie(req, 'sid')).run();
+      return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) });
+    }
+    case 'me':
+      if (req.method === 'PUT') {
+        const body = await req.json();
+        const full = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+        if (!(await verifyPassword(String(body.current || ''), full.password_hash))) return err('La clave actual no es correcta');
+        if (!body.password || String(body.password).length < 6) return err('La clave nueva debe tener al menos 6 caracteres');
+        await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(String(body.password)), user.id).run();
+        await logActivity(env, user, 'cambió su clave', null, user.id, null);
+        return json({ ok: true });
+      }
+      return json({ user, settings: await getSettings(env) });
+    case 'settings':
+      if (req.method === 'GET') return json(await getSettings(env));
+      if (user.role !== 'admin') return err('Solo un administrador puede cambiar los ajustes', 403);
+      {
+        const body = await req.json();
+        const stmts = SETTING_KEYS.filter((k) => body[k] !== undefined)
+          .map((k) => env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(k, String(body[k] ?? '')));
+        if (stmts.length) await env.DB.batch(stmts);
+        await logActivity(env, user, 'editó', 'ajustes', null, 'Datos de la empresa');
+        return json({ ok: true });
+      }
+    case 'users':
+      return users(req, env, user, id);
+    case 'dashboard':
+      return dashboard(env);
+    case 'stats':
+      return stats(req, env);
+    case 'activity': {
+      const limit = Math.min(500, num(url.searchParams.get('limit'), 200));
+      const who = url.searchParams.get('user');
+      const stmt = who
+        ? env.DB.prepare('SELECT * FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT ?').bind(who, limit)
+        : env.DB.prepare('SELECT * FROM activity ORDER BY id DESC LIMIT ?').bind(limit);
+      const { results } = await stmt.all();
+      return json(results);
+    }
+    case 'invoices':
+      return invoices(req, env, user, id, action);
+    case 'whatsapp-log': {
+      // Registra el envío por WhatsApp (el envío real lo hace el teléfono)
+      const body = await req.json();
+      await logActivity(env, user, 'envió por WhatsApp', str(body.entity, 40) || 'mensaje', body.entity_id ? num(body.entity_id) : null, str(body.detail, 300));
+      return json({ ok: true });
+    }
+    default:
+      if (TABLES[resource]) {
+        if (req.method === 'DELETE' && user.role !== 'admin' && resource !== 'maintenances') return err('Solo un administrador puede eliminar', 403);
+        return crud(req, env, user, resource, id);
+      }
+      return err('No encontrado', 404);
+  }
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname.startsWith('/api/')) {
+      try {
+        await ensureSchema(env);
+        return await api(req, env);
+      } catch (e) {
+        if (e instanceof HttpError) return err(e.message, e.status);
+        if (e instanceof SyntaxError) return err('Datos inválidos');
+        console.error(e);
+        return err('Error interno: ' + e.message, 500);
+      }
+    }
+    return env.ASSETS.fetch(req);
+  },
+};
