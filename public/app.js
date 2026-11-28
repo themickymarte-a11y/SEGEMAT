@@ -31,6 +31,22 @@
   }
   const fixDots = (t) => String(t).replace(/\.\.(?=\s|$)/g, '.');
   const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(fixDots(text))}`;
+  function shareWhatsApp(text, phone) {
+    window.open(phone ? waLink(phone, text) : `https://wa.me/?text=${encodeURIComponent(fixDots(text))}`, '_blank');
+  }
+  // Barra de rango de fechas reutilizable: pestañas rápidas + Desde/Hasta siempre visibles
+  function rangeBar(cur, from, to, opts = ['semana', 'mes', 'mespasado', 'anio']) {
+    const names = { semana: 'Esta semana', mes: 'Este mes', mespasado: 'Mes pasado', anio: 'Este año', todo: 'Todo' };
+    return `<div class="toolbar range-bar"><div class="tabs">${opts.map((k) => `<button data-period="${k}" class="${cur === k ? 'active' : ''}">${names[k]}</button>`).join('')}</div>
+      <label class="range-date"><span>Desde</span><input type="date" data-from value="${from}"></label>
+      <label class="range-date"><span>Hasta</span><input type="date" data-to value="${to}"></label></div>`;
+  }
+  function bindRange(main, onPeriod, onDates) {
+    $$('[data-period]', main).forEach((b) => (b.onclick = () => onPeriod(b.dataset.period)));
+    const f = $('[data-from]', main), t = $('[data-to]', main);
+    if (f) f.onchange = t.onchange = () => { if (f.value && t.value) onDates(f.value <= t.value ? f.value : t.value, f.value <= t.value ? t.value : f.value); };
+  }
+  const wazeLink = (c) => c.lat != null ? `https://waze.com/ul?ll=${c.lat},${c.lng}&navigate=yes` : `https://waze.com/ul?q=${encodeURIComponent(c.address || c.name)}&navigate=yes`;
   const mapsLink = (c) => c.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || c.name)}`;
 
   async function api(path, opts = {}) {
@@ -392,9 +408,13 @@
       const list = rows.filter((r) => (!isF || invFilter === 'todas' || r.status === invFilter) && (!q || (r.number + ' ' + (r.client_name || '')).toLowerCase().includes(q)));
       $('#inv-list').innerHTML = list.length ? list.map((r) => `
         <div class="item" data-id="${r.id}"><div class="main"><div class="title">${esc(r.client_name || 'Cliente general')}</div><div class="sub">${esc(r.number)} · ${dateFmt(r.date)}</div></div>
-          <div class="end"><b class="num">${money(r.total)}</b>${isF ? `<span class="badge ${r.status}">${statusName(r.status)}</span>` : ''}</div></div>`).join('')
+          <div class="end"><b class="num">${money(r.total)}</b>${isF ? `<span class="badge ${r.status}">${statusName(r.status)}</span>` : ''}</div>
+          <button class="btn wa sm icon" data-wa="${r.id}" title="Enviar por WhatsApp" aria-label="Enviar por WhatsApp">${icon('wa')}</button>
+          <button class="btn sm icon hide-mobile" data-pdf="${r.id}" title="Descargar PDF" aria-label="Descargar PDF">${icon('pdf')}</button></div>`).join('')
         : `<div class="empty">${rows.length ? 'No hay resultados.' : (isF ? 'Aún no hay facturas. Crea la primera con "Nueva factura".' : 'Aún no hay cotizaciones.')}</div>`;
-      $$('#inv-list .item').forEach((el) => (el.onclick = () => invoiceView(+el.dataset.id)));
+      $$('#inv-list .item').forEach((el) => (el.onclick = (e) => { if (e.target.closest('[data-wa],[data-pdf]')) return; invoiceView(+el.dataset.id); }));
+      $$('#inv-list [data-wa]').forEach((b) => (b.onclick = guard(async () => shareInvoice(await api('invoices/' + b.dataset.wa)))));
+      $$('#inv-list [data-pdf]').forEach((b) => (b.onclick = guard(async () => window.SEGEMAT_PDF.download(await api('invoices/' + b.dataset.pdf), state.settings))));
     };
     draw();
     $('[data-new]', main).onclick = () => invoiceEditor({ kind: invTab });
@@ -417,7 +437,7 @@
       body: `<div class="form">
         <div class="row">
           <label class="field"><span>Cliente</span><div style="display:flex;gap:6px"><select name="client_id" style="flex:1"><option value="">Cliente general</option>${clients.map((c) => `<option value="${c.id}" ${c.id == inv.client_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-            <button type="button" class="btn icon" data-new-client title="Nuevo cliente" aria-label="Nuevo cliente">${icon('plus')}</button></div></label>
+            <button type="button" class="btn" data-new-client>${icon('plus')}Nuevo cliente</button></div></label>
           ${field('Fecha', 'date', inv.date, 'date')}
           ${field(kind === 'factura' ? 'Fecha de vencimiento' : 'Válida hasta', 'due_date', inv.due_date, 'date')}
         </div>
@@ -610,7 +630,7 @@
     };
     draw();
     $('.search', main).oninput = debounce((e) => { clientSearch = e.target.value; draw(); }, 120);
-    $('[data-new]', main).onclick = () => clientEditor(null, () => refresh());
+    $('[data-new]', main).onclick = () => clientEditor(null, (id) => { refresh(); setTimeout(() => clientView(id), 400); });
     if (arg) clientView(+arg);
   };
 
@@ -620,9 +640,11 @@
     modal({
       title: c.id ? 'Editar cliente' : 'Nuevo cliente',
       body: `<div class="form">
-        ${field('Nombre', 'name', c.name, 'text', 'required')}
-        <div class="row">${field('Teléfono / WhatsApp', 'phone', c.phone, 'tel', 'placeholder="809-000-0000"')}${field('Correo', 'email', c.email, 'email')}</div>
-        <div class="row">${field('RNC / Cédula', 'rnc', c.rnc)}${field('Dirección', 'address', c.address)}</div>
+        ${field('Nombre del cliente', 'name', c.name, 'text', 'required')}
+        <p class="small muted" style="margin:-4px 0 0">Solo el nombre es obligatorio. Lo demás es opcional.</p>
+        <div class="row">${field('Teléfono / WhatsApp (opcional)', 'phone', c.phone, 'tel', 'placeholder="809-000-0000"')}${field('Correo (opcional)', 'email', c.email, 'email')}</div>
+        <div class="row">${field('Cédula o RNC (opcional)', 'rnc', c.rnc)}${field('Dirección (opcional)', 'address', c.address)}</div>
+        ${select('Servicio principal (color del pin en el mapa)', 'category', [['', 'Automático (según sus trabajos)'], ...CAT_COLORS.map((x) => [x[0], x[0]]), ['Otros', 'Otros']], c.category)}
         <div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
           <span class="small muted" style="font-weight:550">Ubicación: toca el mapa para poner el pin</span>
           <div style="display:flex;gap:6px"><button type="button" class="btn sm" data-locate>${icon('locate')}Usar mi ubicación</button><button type="button" class="btn sm ghost" data-clear-pin>Quitar pin</button></div></div>
@@ -685,7 +707,8 @@
         <div class="toolbar">
           ${c.phone ? `<a class="btn wa sm" target="_blank" rel="noopener" href="${waLink(c.phone, `Hola ${c.name.split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}.`)}">${icon('wa')}WhatsApp</a>
           <a class="btn sm" href="tel:${esc(c.phone)}">${icon('phone')}Llamar</a>` : ''}
-          <a class="btn sm" target="_blank" rel="noopener" href="${mapsLink(c)}">${icon('nav')}Cómo llegar</a>
+          <a class="btn sm" target="_blank" rel="noopener" href="${wazeLink(c)}">${icon('nav')}Waze</a>
+          <a class="btn sm" target="_blank" rel="noopener" href="${mapsLink(c)}">${icon('map')}Google Maps</a>
           <button class="btn sm" data-offer>${icon('tag')}Enviar ofertas</button>
           <button class="btn sm primary" data-inv>${icon('plus')}Factura</button>
           <button class="btn sm" data-quote>${icon('plus')}Cotización</button>
@@ -723,28 +746,60 @@
   }
 
   // ================= MAPA =================
-  PAGES.mapa = async (main) => {
-    const clients = await load('clients', true);
+  // Colores por tipo de servicio
+  const CAT_COLORS = [
+    ['Aire acondicionado', '#e03131', /aire|a\/c|split|clima/i],
+    ['Sheetrock (paneles de yeso)', '#1c7ed6', /sheetrock|yeso|drywall|plafon|plafón/i],
+    ['Electricidad', '#f2b705', /el[eé]ctric|cable|breaker|planta|luz|inversor/i],
+    ['Plomería', '#15aabf', /plomer|tuber|agua|bomba|cisterna|tinaco/i],
+    ['Pintura', '#9c36b5', /pintur/i],
+    ['Albañilería', '#e8590c', /alba[nñ]il|bloque|cemento|piso|cerámic/i],
+    ['Impermeabilización', '#2f9e44', /impermeab|techo/i],
+  ];
+  const OTHER_COLOR = '#868e96';
+  function catOf(text) {
+    for (const [name, , re] of CAT_COLORS) if (re.test(text || '')) return name;
+    return null;
+  }
+  const catColor = (cat) => (CAT_COLORS.find((c) => c[0] === cat) || [null, OTHER_COLOR])[1];
+  const pinIconFor = (color, alert) => window.L.divIcon({
+    className: '', iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28],
+    html: `<div class="pin2${alert ? ' alert' : ''}" style="--c:${color}"><i></i></div>`,
+  });
+
+  let mapFilter = 'todos';
+  PAGES.mapa = async (main, arg) => {
+    const data = await api('map');
+    const clients = data.clients;
     const pinned = clients.filter((c) => c.lat != null);
+    pinned.forEach((c) => {
+      const auto = (c.texts || []).map(catOf).find(Boolean) || null;
+      c.mainCat = c.category && c.category !== 'Otros' ? c.category : (c.category === 'Otros' ? null : auto);
+    });
+    const present = [...new Set(pinned.map((c) => c.mainCat || 'Otros'))];
+    const alerts = pinned.filter((c) => c.alert).length;
     main.innerHTML = `
-      <div class="page-head"><div><h1>Mapa de clientes</h1><div class="muted small">${pinned.length} de ${clients.length} clientes con ubicación</div></div>
+      <div class="page-head"><div><h1>Mapa de clientes</h1><div class="muted small">${pinned.length} de ${clients.length} clientes con ubicación${alerts ? ` · <b style="color:var(--red)">${alerts} con mantenimiento pendiente</b>` : ''}</div></div>
         <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo cliente</button></div></div>
+      <div class="toolbar map-filters">
+        <button class="chip ${mapFilter === 'todos' ? 'active' : ''}" data-f="todos">Todos</button>
+        <button class="chip ${mapFilter === 'alerta' ? 'active' : ''}" data-f="alerta"><span class="dot blink" style="--c:var(--red)"></span>Toca mantenimiento${alerts ? ` (${alerts})` : ''}</button>
+        ${present.map((cat) => `<button class="chip ${mapFilter === cat ? 'active' : ''}" data-f="${esc(cat)}"><span class="dot" style="--c:${cat === 'Otros' ? OTHER_COLOR : catColor(cat)}"></span>${esc(cat.replace(' (paneles de yeso)', ''))}</button>`).join('')}
+      </div>
       <div class="map" id="big-map"></div>
-      ${clients.length - pinned.length ? `<p class="small muted">Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.</p>` : ''}`;
-    $('[data-new]', main).onclick = () => clientEditor(null, () => refresh());
+      <p class="small muted">Toca un pin para abrir la ficha del cliente. Los pines que parpadean son clientes a los que ya les toca mantenimiento. ${clients.length - pinned.length ? `Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.` : ''}</p>`;
+    $('[data-new]', main).onclick = () => clientEditor(null, (id) => { refresh(); setTimeout(() => clientView(id), 400); });
+    $$('[data-f]', main).forEach((b) => (b.onclick = () => { mapFilter = b.dataset.f; refresh(); }));
     const map = await makeMap($('#big-map'));
     const L = window.L;
-    const markers = pinned.map((c) => {
-      const mk = L.marker([c.lat, c.lng], { icon: pinIcon() }).addTo(map);
-      mk.bindPopup(`<b>${esc(c.name)}</b><br>${esc(c.address || '')}<br>
-        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
-          <button class="btn sm" data-open="${c.id}">Abrir</button>
-          ${c.phone ? `<a class="btn sm wa" target="_blank" rel="noopener" href="${waLink(c.phone, `Hola ${c.name.split(' ')[0]}, le saluda ${state.settings.company_name || 'SEGEMAT'}.`)}">WhatsApp</a>` : ''}
-          <a class="btn sm" target="_blank" rel="noopener" href="${mapsLink(c)}">Ir</a></div>`);
+    const shown = pinned.filter((c) => mapFilter === 'todos' || (mapFilter === 'alerta' ? c.alert : (c.mainCat || 'Otros') === mapFilter));
+    const markers = shown.map((c) => {
+      const mk = L.marker([c.lat, c.lng], { icon: pinIconFor(c.mainCat ? catColor(c.mainCat) : OTHER_COLOR, c.alert), title: c.name }).addTo(map);
+      mk.on('click', () => clientView(c.id));
       return mk;
     });
-    map.on('popupopen', (e) => { const b = e.popup.getElement().querySelector('[data-open]'); if (b) b.onclick = () => clientView(+b.dataset.open); });
     if (markers.length) map.fitBounds(L.featureGroup(markers).getBounds().pad(0.2), { maxZoom: 15 });
+    if (arg) clientView(+arg);
   };
 
   // ================= SERVICIOS =================
@@ -827,7 +882,8 @@
     modal({
       title: 'Enviar ofertas por WhatsApp', wide: true,
       body: `<div class="form">
-        <label class="field"><span>Para</span><select name="client"><option value="">Elegir el contacto en WhatsApp</option>${clients.filter((c) => c.phone).map((c) => `<option value="${c.id}" ${client?.id === c.id ? 'selected' : ''}>${esc(c.name)} · ${esc(c.phone)}</option>`).join('')}</select></label>
+        <label class="field"><span>Para</span><div style="display:flex;gap:6px"><select name="client" style="flex:1"><option value="">Elegir el contacto en WhatsApp</option>${clients.filter((c) => c.phone).map((c) => `<option value="${c.id}" ${client?.id === c.id ? 'selected' : ''}>${esc(c.name)} · ${esc(c.phone)}</option>`).join('')}</select>
+          <button type="button" class="btn" data-new-client>${icon('plus')}Nuevo cliente</button></div></label>
         <div><div class="small muted" style="margin-bottom:6px;font-weight:550">Servicios a incluir</div>
           <div class="card" style="max-height:240px;overflow:auto"><div class="list">${active.map((s) => `
             <label class="item" style="cursor:pointer"><input type="checkbox" data-svc="${s.id}" ${pre.has(s.id) ? 'checked' : ''} style="width:18px;height:18px;min-height:0">
@@ -848,6 +904,12 @@
         $('[name=msg]', d).oninput = () => (touched = true);
         $$('[data-svc]', d).forEach((c) => (c.onchange = () => { touched = false; upd(); }));
         $('[name=client]', d).onchange = () => { touched = false; upd(); };
+        $('[data-new-client]', d).onclick = () => clientEditor(null, async (id) => {
+          const list = await load('clients', true);
+          clients.splice(0, clients.length, ...list);
+          $('[name=client]', d).innerHTML = '<option value="">Elegir el contacto en WhatsApp</option>' + list.filter((c) => c.phone).map((c) => `<option value="${c.id}" ${c.id === id ? 'selected' : ''}>${esc(c.name)} · ${esc(c.phone)}</option>`).join('');
+          touched = false; upd();
+        });
         upd();
       },
     });
@@ -856,17 +918,22 @@
   // ================= INVENTARIO =================
   let prodSearch = '';
   PAGES.inventario = async (main) => {
-    const products = await load('products', true);
+    const [products, yearStats] = await Promise.all([load('products', true), api(`stats?from=${today().slice(0, 4)}-01-01&to=${today()}`)]);
+    const prodProfit = yearStats.topProfit.filter((t) => t.item_type === 'producto');
     const value = products.reduce((s, p) => s + p.stock * p.cost, 0);
     const low = products.filter((p) => p.stock <= p.min_stock).length;
     main.innerHTML = `
       <div class="page-head"><div><h1>Inventario</h1><div class="muted small">Materiales, precios y existencia</div></div>
-        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo material</button></div></div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar lista</button><button class="btn primary" data-new>${icon('plus')}Nuevo material</button></div></div>
       <div class="grid kpis">
         <div class="card kpi"><div class="label">Productos</div><div class="value">${products.length}</div></div>
         <div class="card kpi"><div class="label">Valor del inventario (al costo)</div><div class="value">${money(value)}</div></div>
         <div class="card kpi"><div class="label">Por agotarse</div><div class="value" style="color:${low ? 'var(--red)' : 'inherit'}">${low}</div></div>
       </div>
+      ${prodProfit.length ? `<div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Materiales que más ganancia dejan este año</h2><a href="#/ganancias" class="small">Ver ganancias</a></div>
+        <div class="list">${prodProfit.slice(0, 5).map((t, i) => `<div class="item" style="cursor:default"><div class="avatar" style="width:28px;height:28px;font-size:.8rem">${i + 1}</div>
+          <div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Vendido: ${+t.qty} · ${money(t.income)}</div></div>
+          <div class="end num"><b style="color:var(--green)">${money(t.profit)}</b><span class="small muted">${t.income ? Math.round((t.profit / t.income) * 100) : 0}% margen</span></div></div>`).join('')}</div></div>` : ''}
       <div class="toolbar"><input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
       <div class="card table-wrap"><table class="data"><thead><tr><th>Material</th><th class="right">Existencia</th><th class="right hide-mobile">Costo</th><th class="right">Precio</th><th class="right hide-mobile">Margen</th><th></th></tr></thead><tbody id="prod-body"></tbody></table></div>`;
     const draw = () => {
@@ -885,6 +952,12 @@
     draw();
     $('.search', main).oninput = debounce((e) => { prodSearch = e.target.value; draw(); }, 120);
     $('[data-new]', main).onclick = () => productEditor(null);
+    $('[data-share]', main).onclick = () => {
+      const lowList = products.filter((p) => p.stock <= p.min_stock);
+      shareWhatsApp(`*${state.settings.company_name || 'SEGEMAT'} · Inventario* (${dateFmt(today())})\n\n` +
+        (lowList.length ? `*Por agotarse:*\n${lowList.map((p) => `⚠️ ${p.name}: quedan ${+p.stock} ${p.unit || ''}`).join('\n')}\n\n` : '') +
+        `*Existencia:*\n${products.map((p) => `• ${p.name}: ${+p.stock} ${p.unit || ''} · ${money(p.price)}`).join('\n')}`);
+    };
   };
 
   function productEditor(p) {
@@ -938,9 +1011,11 @@
   // ================= MANTENIMIENTOS =================
   const maintBadge = (m) => m.status === 'hecho' ? `<span class="badge hecho">Hecho</span>`
     : m.due_date < today() ? `<span class="badge vencido">Vencido · ${dateFmt(m.due_date)}</span>` : `<span class="badge pendiente">${dateFmt(m.due_date)}</span>`;
-  let maintShowDone = false;
+  let maintShowDone = false, maintFrom = '', maintTo = '';
   PAGES.mantenimientos = async (main) => {
-    const all = await api('maintenances');
+    const raw = await api('maintenances');
+    const inRange = (d) => (!maintFrom || (d || '').slice(0, 10) >= maintFrom) && (!maintTo || (d || '').slice(0, 10) <= maintTo);
+    const all = raw.filter((m) => inRange(m.status === 'hecho' ? (m.done_at || m.due_date) : m.due_date));
     const t = today(), soon = addDays(t, 30);
     const pend = all.filter((m) => m.status !== 'hecho');
     const groups = [
@@ -951,12 +1026,28 @@
     if (maintShowDone) groups.push(['Hechos', all.filter((m) => m.status === 'hecho').sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''))]);
     main.innerHTML = `
       <div class="page-head"><div><h1>Mantenimientos</h1><div class="muted small">Fechas programadas por cliente</div></div>
-        <div class="actions"><button class="btn" data-toggle>${maintShowDone ? 'Ocultar hechos' : 'Ver hechos'}</button><button class="btn primary" data-new>${icon('plus')}Programar</button></div></div>
+        <div class="actions"><button class="btn" data-toggle>${maintShowDone ? 'Ocultar hechos' : 'Ver hechos'}</button><button class="btn wa" data-share>${icon('wa')}Enviar lista</button><button class="btn primary" data-new>${icon('plus')}Programar</button></div></div>
+      <div class="toolbar range-bar"><div class="tabs"><button data-mrange="todo" class="${!maintFrom && !maintTo ? 'active' : ''}">Todas</button><button data-mrange="mes">Este mes</button><button data-mrange="prox">Próximos 3 meses</button></div>
+        <label class="range-date"><span>Desde</span><input type="date" data-from value="${maintFrom}"></label>
+        <label class="range-date"><span>Hasta</span><input type="date" data-to value="${maintTo}"></label></div>
       ${groups.map(([title, list]) => list.length ? `<h3 style="margin:16px 0 8px">${title} <span class="muted">(${list.length})</span></h3>
         <div class="card"><div class="list">${list.map((m) => `
           <div class="item" data-id="${m.id}"><div class="main"><div class="title">${esc(m.title)}</div>
             <div class="sub">${esc(m.client_name || 'Sin cliente')}${m.every_months ? ' · cada ' + m.every_months + ' mes(es)' : ''}</div></div>
-            <div class="end">${maintBadge(m)}</div></div>`).join('')}</div></div>` : '').join('') || '<div class="card"><div class="empty">No hay mantenimientos pendientes. Programa uno con el botón de arriba.</div></div>'}`;
+            <div class="end">${maintBadge(m)}</div>${m.status !== 'hecho' && m.client_phone ? `<button class="btn wa sm icon" data-wa="${m.id}" title="Avisar por WhatsApp" aria-label="Avisar por WhatsApp">${icon('wa')}</button>` : ''}</div>`).join('')}</div></div>` : '').join('') || '<div class="card"><div class="empty">No hay mantenimientos en estas fechas.</div></div>'}`;
+    $$('[data-mrange]', main).forEach((b) => (b.onclick = () => {
+      const k = b.dataset.mrange;
+      if (k === 'todo') { maintFrom = ''; maintTo = ''; }
+      if (k === 'mes') { maintFrom = t.slice(0, 8) + '01'; maintTo = iso(new Date(new Date(t + 'T12:00:00').getFullYear(), new Date(t + 'T12:00:00').getMonth() + 1, 0, 12)); }
+      if (k === 'prox') { maintFrom = t; maintTo = addMonths(t, 3); }
+      refresh();
+    }));
+    const mf = $('[data-from]', main), mt = $('[data-to]', main);
+    mf.onchange = mt.onchange = () => { maintFrom = mf.value; maintTo = mt.value; refresh(); };
+    $$('[data-wa]', main).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); sendMaintAlert(all.find((m) => m.id === +b.dataset.wa)); }));
+    $('[data-share]', main).onclick = () => shareWhatsApp(
+      `*${state.settings.company_name || 'SEGEMAT'} · Mantenimientos*${maintFrom || maintTo ? `\n${maintFrom ? dateFmt(maintFrom) : '…'} al ${maintTo ? dateFmt(maintTo) : '…'}` : ''}\n\n` +
+      (pend.length ? pend.sort((a, b) => a.due_date.localeCompare(b.due_date)).map((m) => `• ${dateFmt(m.due_date)}${m.due_date < t ? ' (vencido)' : ''}: ${m.title} · ${m.client_name || 'Sin cliente'}${m.client_address ? ' · ' + m.client_address : ''}`).join('\n') : 'No hay mantenimientos pendientes.'));
     $('[data-new]', main).onclick = () => maintEditor({});
     $('[data-toggle]', main).onclick = () => { maintShowDone = !maintShowDone; refresh(); };
     $$('.item[data-id]', main).forEach((el) => (el.onclick = () => maintEditor(all.find((m) => m.id === +el.dataset.id))));
@@ -1128,9 +1219,8 @@
       : new Date(r.start + 'T12:00:00').toLocaleDateString('es-DO', { day: 'numeric', month: 'short' });
     main.innerHTML = `
       <div class="page-head"><div><h1>Ganancias</h1><div class="muted small">${dateFmt(from)} – ${dateFmt(to)}</div></div>
-        <div class="actions"><button class="btn primary" data-new-exp>${icon('plus')}Registrar gasto</button></div></div>
-      <div class="toolbar"><div class="tabs">${[['semana', 'Esta semana'], ['mes', 'Este mes'], ['mespasado', 'Mes pasado'], ['anio', 'Este año'], ['rango', 'Fechas…']].map(([k, t]) => `<button data-period="${k}" class="${period === k ? 'active' : ''}">${t}</button>`).join('')}</div>
-        ${period === 'rango' ? `<input type="date" data-from value="${from}" style="width:auto"><input type="date" data-to value="${to}" style="width:auto">` : ''}</div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar resumen</button><button class="btn primary" data-new-exp>${icon('plus')}Registrar gasto</button></div></div>
+      ${rangeBar(period, from, to)}
       <div class="grid kpis">
         <div class="card kpi"><div class="label">Facturado (${s.invoices.count})</div><div class="value">${money(s.invoices.billed)}</div></div>
         <div class="card kpi"><div class="label">Cobrado</div><div class="value" style="color:var(--green)">${money(s.invoices.collected)}</div></div>
@@ -1145,16 +1235,21 @@
           <div class="tabs"><button data-chart="semanal" class="${chartMode === 'semanal' ? 'active' : ''}">Semanas</button><button data-chart="mensual" class="${chartMode === 'mensual' ? 'active' : ''}">Meses</button></div></div>
           ${series.length ? `<div class="chart">${series.map((r) => `<div class="bar" title="${esc(label(r))}: ${money(r.profit)}"><small class="num">${moneyShort(r.profit)}</small><i class="${r.profit < 0 ? 'neg' : ''}" style="height:${Math.max(2, (Math.abs(r.profit) / max) * 130)}px"></i><small>${esc(label(r))}</small></div>`).join('')}</div>` : '<div class="empty">Todavía no hay facturas para graficar.</div>'}
         </div>
-        <div class="card"><div class="card-head"><h2>Servicios más vendidos</h2></div>
-          <div class="list">${s.topServices.length ? s.topServices.map((t) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Cantidad: ${+t.qty}</div></div><div class="end num"><b>${money(t.income)}</b></div></div>`).join('') : '<div class="empty">Sin servicios en este período.</div>'}</div></div>
+        <div class="card"><div class="card-head"><h2>Lo que más ganancia deja</h2></div>
+          <div class="list">${s.topProfit.length ? s.topProfit.slice(0, 8).map((t) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(t.description)}</div>
+            <div class="sub">${t.item_type === 'producto' ? 'Material' : t.item_type === 'servicio' ? 'Servicio' : 'Otro'} · vendido ${+t.qty} · ${money(t.income)}</div></div>
+            <div class="end num"><b style="color:${t.profit >= 0 ? 'var(--green)' : 'var(--red)'}">${money(t.profit)}</b><span class="small muted">${t.income ? Math.round((t.profit / t.income) * 100) : 0}% margen</span></div></div>`).join('') : '<div class="empty">Sin ventas en este período.</div>'}</div></div>
       </div>
       <h3 style="margin:20px 0 8px;display:flex;justify-content:space-between;align-items:center">Gastos del período <a href="#/gastos" class="small" style="font-weight:500">Ver módulo de gastos</a></h3>
       <div class="card"><div class="list">${exps.length ? exps.map((e) => `
         <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">Sin gastos registrados en este período.</div>'}</div></div>`;
-    $$('[data-period]', main).forEach((b) => (b.onclick = () => { period = b.dataset.period; refresh(); }));
+    bindRange(main, (k) => { period = k; refresh(); }, (a, b) => { period = 'rango'; customFrom = a; customTo = b; refresh(); });
     $$('[data-chart]', main).forEach((b) => (b.onclick = () => { chartMode = b.dataset.chart; refresh(); }));
-    const f = $('[data-from]', main), t = $('[data-to]', main);
-    if (f) f.onchange = t.onchange = () => { customFrom = f.value; customTo = t.value; refresh(); };
+    $('[data-share]', main).onclick = () => shareWhatsApp(
+      `*${state.settings.company_name || 'SEGEMAT'} · Resumen de ganancias*\n${dateFmt(from)} al ${dateFmt(to)}\n\n` +
+      `Facturado: ${money(s.invoices.billed)} (${s.invoices.count} facturas)\nCobrado: ${money(s.invoices.collected)}\nPor cobrar: ${money(s.invoices.pending)}\n` +
+      `Costos de trabajos: ${money(s.invoices.cost)}\nGastos: ${money(s.expenses)}\n*Ganancia neta: ${money(s.profit)}*` +
+      (s.topProfit.length ? `\n\nLo que más ganancia deja:\n${s.topProfit.slice(0, 5).map((t, i) => `${i + 1}. ${t.description}: ${money(t.profit)}`).join('\n')}` : ''));
     $('[data-new-exp]', main).onclick = () => expenseEditor({});
     $$('[data-exp]', main).forEach((el) => (el.onclick = () => expenseEditor(expenses.find((e) => e.id === +el.dataset.exp))));
   };
@@ -1322,9 +1417,8 @@
     const gross = s.invoices.net - s.invoices.cost;
     main.innerHTML = `
       <div class="page-head"><div><h1>Gastos</h1><div class="muted small">${expPeriod === 'todo' ? 'Todos los gastos' : `${dateFmt(from)} – ${dateFmt(to)}`}</div></div>
-        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Registrar gasto</button></div></div>
-      <div class="toolbar"><div class="tabs">${[['semana', 'Esta semana'], ['mes', 'Este mes'], ['mespasado', 'Mes pasado'], ['anio', 'Este año'], ['todo', 'Todo'], ['rango', 'Fechas…']].map(([k, t]) => `<button data-period="${k}" class="${expPeriod === k ? 'active' : ''}">${t}</button>`).join('')}</div>
-        ${expPeriod === 'rango' ? `<input type="date" data-from value="${from}" style="width:auto"><input type="date" data-to value="${to}" style="width:auto">` : ''}</div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar resumen</button><button class="btn primary" data-new>${icon('plus')}Registrar gasto</button></div></div>
+      ${rangeBar(expPeriod, expPeriod === 'todo' ? '' : from, expPeriod === 'todo' ? '' : to, ['semana', 'mes', 'mespasado', 'anio', 'todo'])}
       <div class="grid kpis">
         <div class="card kpi"><div class="label">Ganancia de los trabajos</div><div class="value">${money(gross)}</div></div>
         <div class="card kpi"><div class="label">Gastos (${inPeriod.length})</div><div class="value" style="color:var(--red)">− ${money(total)}</div></div>
@@ -1341,9 +1435,11 @@
           <div class="list">${list.length ? list.map((e) => `
             <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">No hay gastos registrados. Toca "Registrar gasto" para agregar el primero.</div>'}</div></div>
       </div>`;
-    $$('[data-period]', main).forEach((b) => (b.onclick = () => { expPeriod = b.dataset.period; refresh(); }));
-    const f = $('[data-from]', main), t = $('[data-to]', main);
-    if (f) f.onchange = t.onchange = () => { expFrom = f.value; expTo = t.value; refresh(); };
+    bindRange(main, (k) => { expPeriod = k; refresh(); }, (a, b) => { expPeriod = 'rango'; expFrom = a; expTo = b; refresh(); });
+    $('[data-share]', main).onclick = () => shareWhatsApp(
+      `*${state.settings.company_name || 'SEGEMAT'} · Gastos*\n${expPeriod === 'todo' ? 'Todos los gastos' : dateFmt(from) + ' al ' + dateFmt(to)}\n\n` +
+      cats.map(([c, v]) => `• ${c}: ${money(v)}`).join('\n') +
+      `\n\n*Total gastos: ${money(total)}*\nGanancia de los trabajos: ${money(gross)}\n*Ganancia real: ${money(gross - total)}*`);
     $('[data-new]', main).onclick = () => expenseEditor({});
     $$('[data-cat]', main).forEach((el) => (el.onclick = () => { expCat = expCat === el.dataset.cat ? '' : el.dataset.cat; refresh(); }));
     const all2 = $('[data-allcats]', main); if (all2) all2.onclick = () => { expCat = ''; refresh(); };

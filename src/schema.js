@@ -143,4 +143,5 @@ export const UPGRADES = [
   'ALTER TABLE users ADD COLUMN invite_token TEXT',
   'ALTER TABLE users ADD COLUMN invite_expires TEXT',
   'ALTER TABLE maintenances ADD COLUMN notified_at TEXT',
+  'ALTER TABLE clients ADD COLUMN category TEXT',
 ];

@@ -120,7 +120,7 @@ const TABLES = {
   clients: {
     label: 'cliente',
     fields: {
-      name: str, phone: str, email: str, rnc: str, address: str, notes: str,
+      name: str, phone: str, email: str, rnc: str, address: str, notes: str, category: str,
       lat: (v) => (v === '' || v === null || v === undefined ? null : num(v, null)),
       lng: (v) => (v === '' || v === null || v === undefined ? null : num(v, null)),
     },
@@ -392,6 +392,14 @@ async function stats(req, env) {
      GROUP BY it.description ORDER BY income DESC LIMIT 8`
   ).bind(from, to).all();
 
+  const { results: topProfit } = await env.DB.prepare(
+    `SELECT MAX(it.description) AS description, it.item_type, SUM(it.qty) AS qty, SUM(it.qty*it.unit_price) AS income,
+            SUM(it.qty*(it.unit_price - it.unit_cost)) AS profit
+     FROM invoice_items it JOIN invoices i ON i.id = it.invoice_id
+     WHERE i.kind='factura' AND i.status!='anulada' AND i.date BETWEEN ? AND ?
+     GROUP BY it.item_type, COALESCE(CAST(it.ref_id AS TEXT), it.description) ORDER BY profit DESC LIMIT 30`
+  ).bind(from, to).all();
+
   // serie: últimas 8 semanas y últimos 12 meses (ganancia neta)
   const { results: weekly } = await env.DB.prepare(
     `SELECT strftime('%Y-%W', date) AS k, MIN(date) AS start, SUM(subtotal - discount - cost_total) AS profit, SUM(total) AS billed
@@ -415,6 +423,7 @@ async function stats(req, env) {
     expenses: exp.total,
     profit: round2(inv.net - inv.cost - exp.total),
     topServices,
+    topProfit,
     weekly: sub(weekly, weeklyExp),
     monthly: sub(monthly, monthlyExp),
   });
@@ -616,6 +625,28 @@ async function api(req, env) {
     }
     case 'invoices':
       return invoices(req, env, user, id, action);
+    case 'map': {
+      // Clientes con sus tipos de servicio (de sus facturas y mantenimientos) y si ya les toca mantenimiento
+      const days = num((await getSettings(env)).alert_days, 7);
+      const [cl, cats, maint] = await env.DB.batch([
+        env.DB.prepare('SELECT id, name, phone, address, lat, lng, category FROM clients ORDER BY name'),
+        env.DB.prepare(`SELECT i.client_id, COALESCE(s.category, '') AS category, it.description, SUM(it.qty*it.unit_price) AS income
+          FROM invoice_items it JOIN invoices i ON i.id = it.invoice_id LEFT JOIN services s ON s.id = it.ref_id AND it.item_type = 'servicio'
+          WHERE it.item_type = 'servicio' AND i.client_id IS NOT NULL AND i.status != 'anulada' GROUP BY i.client_id, s.category, it.description`),
+        env.DB.prepare(`SELECT client_id, title, due_date, status FROM maintenances WHERE client_id IS NOT NULL`),
+      ]);
+      const limit = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+      const clients = cl.results.map((c) => ({ ...c, cats: [], alert: false, rows: [] }));
+      const byId = Object.fromEntries(clients.map((c) => [c.id, c]));
+      for (const r of cats.results) if (byId[r.client_id]) byId[r.client_id].rows.push({ text: r.category || r.description, weight: r.income });
+      for (const m of maint.results) {
+        const c = byId[m.client_id]; if (!c) continue;
+        c.rows.push({ text: m.title, weight: 1 });
+        if (m.status !== 'hecho' && m.due_date <= limit) c.alert = true;
+      }
+      for (const c of clients) { c.rows.sort((a, b) => b.weight - a.weight); c.texts = c.rows.map((r) => r.text); delete c.rows; }
+      return json({ clients });
+    }
     case 'whatsapp-log': {
       // Registra el envío por WhatsApp (el envío real lo hace el teléfono)
       const body = await req.json();
