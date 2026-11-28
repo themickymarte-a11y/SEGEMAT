@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'empleado',
+  role TEXT NOT NULL DEFAULT 'pendiente',
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -135,10 +135,34 @@ CREATE TABLE IF NOT EXISTS activity (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT,
+  client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  address TEXT,
+  assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pendiente',
+  priority TEXT NOT NULL DEFAULT 'normal',
+  scheduled_date TEXT,
+  tech_notes TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  started_at TEXT,
+  resolved_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS jobs_assigned ON jobs(assigned_to, status);
 `;
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)
 export const UPGRADES = [
+  'ALTER TABLE users ADD COLUMN cedula TEXT',
+  'ALTER TABLE users ADD COLUMN email TEXT',
+  'ALTER TABLE users ADD COLUMN address TEXT',
+  'ALTER TABLE invoices ADD COLUMN job_id INTEGER',
+  // El antiguo rol "empleado" pasa a ser "gerente" (veía todos los módulos)
+  "UPDATE users SET role = 'gerente' WHERE role = 'empleado'",
   'ALTER TABLE users ADD COLUMN phone TEXT',
   'ALTER TABLE users ADD COLUMN invite_token TEXT',
   'ALTER TABLE users ADD COLUMN invite_expires TEXT',

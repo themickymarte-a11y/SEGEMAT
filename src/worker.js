@@ -4,6 +4,11 @@
 import { SCHEMA, UPGRADES } from './schema.js';
 
 const SESSION_DAYS = 30;
+const ROLES = ['admin', 'gerente', 'tecnico', 'pendiente'];
+const ROLE_NAMES = { admin: 'Administrador', gerente: 'Gerente', tecnico: 'Técnico', pendiente: 'Sin rol (en espera)' };
+const isStaff = (u) => u && (u.role === 'admin' || u.role === 'gerente');
+const JOB_STATUS = ['pendiente', 'en_atencion', 'resuelto'];
+const JOB_STATUS_NAMES = { pendiente: 'Pendiente', en_atencion: 'En atención', resuelto: 'Resuelto' };
 
 // Crea las tablas la primera vez (una vez por instancia del Worker)
 let schemaReady = null;
@@ -265,34 +270,68 @@ async function loadInvoice(env, id) {
   return inv;
 }
 
+// El técnico no ve costos: el servidor pone el costo real de cada servicio o material
+async function fillCosts(env, items) {
+  for (const it of items) {
+    it.unit_cost = 0;
+    if (!it.ref_id) continue;
+    const table = it.item_type === 'servicio' ? 'services' : it.item_type === 'producto' ? 'products' : null;
+    if (!table) continue;
+    const r = await env.DB.prepare(`SELECT cost FROM ${table} WHERE id = ?`).bind(it.ref_id).first();
+    it.unit_cost = r ? num(r.cost) : 0;
+  }
+  return items;
+}
+const hideCosts = (inv) => { for (const it of inv.items || []) delete it.unit_cost; delete inv.cost_total; return inv; };
+// ¿El técnico puede ver/usar esta factura? Solo las de sus trabajos o las que él creó
+async function techCanSee(env, user, inv) {
+  if (inv.created_by === user.id) return true;
+  if (!inv.job_id) return false;
+  const j = await env.DB.prepare('SELECT assigned_to FROM jobs WHERE id = ?').bind(inv.job_id).first();
+  return !!j && j.assigned_to === user.id;
+}
+
 async function invoices(req, env, user, id, action) {
   const url = new URL(req.url);
+  const tech = !isStaff(user);
   if (req.method === 'GET' && !id) {
     const kind = url.searchParams.get('kind') || 'factura';
     const { results } = await env.DB.prepare(
-      `SELECT i.id, i.kind, i.number, i.date, i.due_date, i.status, i.total, i.paid_at, i.client_id, c.name AS client_name, c.phone AS client_phone
-       FROM invoices i LEFT JOIN clients c ON c.id = i.client_id WHERE i.kind = ? ORDER BY i.date DESC, i.id DESC`
-    ).bind(kind).all();
+      `SELECT i.id, i.kind, i.number, i.date, i.due_date, i.status, i.total, i.paid_at, i.client_id, i.job_id, c.name AS client_name, c.phone AS client_phone
+       FROM invoices i LEFT JOIN clients c ON c.id = i.client_id WHERE i.kind = ?
+       ${tech ? 'AND (i.created_by = ? OR i.job_id IN (SELECT id FROM jobs WHERE assigned_to = ?))' : ''} ORDER BY i.date DESC, i.id DESC`
+    ).bind(kind, ...(tech ? [user.id, user.id] : [])).all();
     return json(results);
   }
   if (req.method === 'GET') {
     const inv = await loadInvoice(env, id);
-    return inv ? json(inv) : err('No encontrada', 404);
+    if (!inv || (tech && !(await techCanSee(env, user, inv)))) return err('No encontrada', 404);
+    return json(tech ? hideCosts(inv) : inv);
   }
 
   if (req.method === 'POST' && !id) {
     const body = await req.json();
     const kind = body.kind === 'cotizacion' ? 'cotizacion' : 'factura';
-    const items = cleanItems(body.items);
+    let items = cleanItems(body.items);
+    let job = null;
+    if (body.job_id) {
+      job = await env.DB.prepare('SELECT * FROM jobs WHERE id = ?').bind(num(body.job_id)).first();
+      if (!job) return err('Trabajo no encontrado', 404);
+    }
+    if (tech) {
+      if (!job || job.assigned_to !== user.id) return err('Solo puedes facturar tus trabajos asignados', 403);
+      body.client_id = job.client_id;
+      items = await fillCosts(env, items);
+    }
     const t = totals(items, body.discount, body.tax_rate);
     const number = await nextNumber(env, kind);
     const status = kind === 'factura' && body.status === 'cobrada' ? 'cobrada' : 'pendiente';
     const res = await env.DB.prepare(
-      `INSERT INTO invoices (kind, number, client_id, date, due_date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, paid_at, created_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO invoices (kind, number, client_id, date, due_date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, paid_at, created_by, job_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     ).bind(kind, number, body.client_id ? num(body.client_id) : null, str(body.date) || today(), str(body.due_date), status,
       t.subtotal, t.discount, num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), randomToken(16),
-      status === 'cobrada' ? today() : null, user.id).first();
+      status === 'cobrada' ? today() : null, user.id, job ? job.id : null).first();
     const stmts = items.map((i) => env.DB.prepare(
       `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
     ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
@@ -303,13 +342,14 @@ async function invoices(req, env, user, id, action) {
   }
 
   const inv = await loadInvoice(env, id);
-  if (!inv) return err('No encontrada', 404);
+  if (!inv || (tech && !(await techCanSee(env, user, inv)))) return err('No encontrada', 404);
   const label = inv.kind === 'factura' ? 'factura' : 'cotización';
 
   // Cambiar estado (pendiente / cobrada / anulada)
   if (req.method === 'POST' && action === 'status') {
     const { status } = await req.json();
     if (!['pendiente', 'cobrada', 'anulada'].includes(status)) return err('Estado inválido');
+    if (tech && status === 'anulada') return err('Solo el administrador o el gerente pueden anular', 403);
     const stmts = [env.DB.prepare(`UPDATE invoices SET status = ?, paid_at = ?, updated_at = datetime('now') WHERE id = ?`)
       .bind(status, status === 'cobrada' ? (inv.paid_at || today()) : null, id)];
     const before = affectsStock(inv), after = affectsStock({ ...inv, status });
@@ -325,10 +365,10 @@ async function invoices(req, env, user, id, action) {
     if (inv.kind !== 'cotizacion') return err('Solo las cotizaciones se pueden convertir');
     const number = await nextNumber(env, 'factura');
     const res = await env.DB.prepare(
-      `INSERT INTO invoices (kind, number, client_id, date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, created_by)
-       VALUES ('factura',?,?,?,'pendiente',?,?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO invoices (kind, number, client_id, date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, created_by, job_id)
+       VALUES ('factura',?,?,?,'pendiente',?,?,?,?,?,?,?,?,?,?) RETURNING id`
     ).bind(number, inv.client_id, today(), inv.subtotal, inv.discount, inv.tax_rate, inv.tax, inv.total, inv.cost_total,
-      inv.notes ? `${inv.notes} (de ${inv.number})` : `De la cotización ${inv.number}`, randomToken(16), user.id).first();
+      inv.notes ? `${inv.notes} (de ${inv.number})` : `De la cotización ${inv.number}`, randomToken(16), user.id, inv.job_id ?? null).first();
     const stmts = inv.items.map((i) => env.DB.prepare(
       `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
     ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
@@ -340,7 +380,12 @@ async function invoices(req, env, user, id, action) {
 
   if (req.method === 'PUT') {
     const body = await req.json();
-    const items = cleanItems(body.items);
+    let items = cleanItems(body.items);
+    if (tech) {
+      if (inv.status === 'cobrada') return err('Esta factura ya está cobrada. Pide al administrador o gerente que la cambie.', 403);
+      items = await fillCosts(env, items);
+      body.client_id = inv.client_id;
+    }
     const t = totals(items, body.discount, body.tax_rate);
     const stmts = [];
     if (affectsStock(inv)) stmts.push(...stockStatements(env, inv.items, +1));
@@ -366,6 +411,87 @@ async function invoices(req, env, user, id, action) {
     stmts.push(env.DB.prepare(`DELETE FROM invoices WHERE id = ?`).bind(id));
     await env.DB.batch(stmts);
     await logActivity(env, user, 'eliminó', label, id, `${inv.number} · RD$ ${inv.total}`);
+    return json({ ok: true });
+  }
+  return err('Método no permitido', 405);
+}
+
+// ---------- trabajos asignados ----------
+const JOB_SELECT = `SELECT j.*, c.name AS client_name, c.phone AS client_phone, c.address AS client_address, c.lat AS client_lat, c.lng AS client_lng,
+  u.name AS assigned_name, cb.name AS created_by_name,
+  (SELECT i.id FROM invoices i WHERE i.job_id = j.id ORDER BY i.id DESC LIMIT 1) AS invoice_id,
+  (SELECT i.number FROM invoices i WHERE i.job_id = j.id ORDER BY i.id DESC LIMIT 1) AS invoice_number,
+  (SELECT i.status FROM invoices i WHERE i.job_id = j.id ORDER BY i.id DESC LIMIT 1) AS invoice_status,
+  (SELECT i.total FROM invoices i WHERE i.job_id = j.id ORDER BY i.id DESC LIMIT 1) AS invoice_total
+  FROM jobs j LEFT JOIN clients c ON c.id = j.client_id LEFT JOIN users u ON u.id = j.assigned_to LEFT JOIN users cb ON cb.id = j.created_by`;
+
+async function jobs(req, env, user, id) {
+  const staff = isStaff(user);
+  const getJob = (jid) => env.DB.prepare(`${JOB_SELECT} WHERE j.id = ?`).bind(jid).first();
+  if (req.method === 'GET' && !id) {
+    const { results } = staff
+      ? await env.DB.prepare(`${JOB_SELECT} ORDER BY CASE j.status WHEN 'pendiente' THEN 0 WHEN 'en_atencion' THEN 1 ELSE 2 END, j.created_at`).all()
+      : await env.DB.prepare(`${JOB_SELECT} WHERE j.assigned_to = ? ORDER BY CASE j.status WHEN 'pendiente' THEN 0 WHEN 'en_atencion' THEN 1 ELSE 2 END, j.created_at`).bind(user.id).all();
+    return json(results);
+  }
+  if (req.method === 'GET') {
+    const j = await getJob(id);
+    if (!j || (!staff && j.assigned_to !== user.id)) return err('No encontrado', 404);
+    return json(j);
+  }
+  const body = req.method === 'DELETE' ? {} : await req.json();
+  const assigned = body.assigned_to ? num(body.assigned_to) : null;
+  if (assigned) {
+    const u = await env.DB.prepare(`SELECT id FROM users WHERE id = ? AND active = 1 AND role != 'pendiente'`).bind(assigned).first();
+    if (!u) return err('Ese técnico no existe o está desactivado');
+  }
+  if (req.method === 'POST' && !id) {
+    if (!staff) return err('Solo el administrador o el gerente pueden crear trabajos', 403);
+    if (!str(body.title)) return err('Escribe qué trabajo hay que hacer');
+    const res = await env.DB.prepare(
+      `INSERT INTO jobs (title, description, client_id, address, assigned_to, priority, scheduled_date, created_by) VALUES (?,?,?,?,?,?,?,?) RETURNING id`
+    ).bind(str(body.title, 200), str(body.description), body.client_id ? num(body.client_id) : null, str(body.address),
+      assigned, body.priority === 'urgente' ? 'urgente' : 'normal', str(body.scheduled_date), user.id).first();
+    const j = await getJob(res.id);
+    await logActivity(env, user, 'creó', 'trabajo', res.id, `${j.title}${j.assigned_name ? ' → ' + j.assigned_name : ''}`);
+    return json({ id: res.id }, 201);
+  }
+  const before = id ? await getJob(id) : null;
+  if (!before || (!staff && before.assigned_to !== user.id)) return err('No encontrado', 404);
+  if (req.method === 'PUT') {
+    const sets = [], vals = [];
+    const set = (k, v) => { sets.push(`${k} = ?`); vals.push(v); };
+    if (staff) {
+      if (body.title !== undefined) { if (!str(body.title)) return err('Escribe qué trabajo hay que hacer'); set('title', str(body.title, 200)); }
+      if (body.description !== undefined) set('description', str(body.description));
+      if (body.client_id !== undefined) set('client_id', body.client_id ? num(body.client_id) : null);
+      if (body.address !== undefined) set('address', str(body.address));
+      if (body.assigned_to !== undefined) set('assigned_to', assigned);
+      if (body.priority !== undefined) set('priority', body.priority === 'urgente' ? 'urgente' : 'normal');
+      if (body.scheduled_date !== undefined) set('scheduled_date', str(body.scheduled_date));
+    }
+    if (body.tech_notes !== undefined) set('tech_notes', str(body.tech_notes));
+    let statusChange = '';
+    if (body.status !== undefined && body.status !== before.status) {
+      if (!JOB_STATUS.includes(body.status)) return err('Estado inválido');
+      set('status', body.status);
+      if (body.status === 'en_atencion' && !before.started_at) sets.push(`started_at = datetime('now')`);
+      if (body.status === 'resuelto') sets.push(`resolved_at = datetime('now')`);
+      else sets.push('resolved_at = NULL');
+      statusChange = `${JOB_STATUS_NAMES[before.status]} → ${JOB_STATUS_NAMES[body.status]}`;
+    }
+    if (!sets.length) return json({ ok: true });
+    await env.DB.prepare(`UPDATE jobs SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...vals, id).run();
+    const after = await getJob(id);
+    const detail = [statusChange, before.assigned_to !== after.assigned_to ? `asignado a ${after.assigned_name || 'nadie'}` : ''].filter(Boolean).join(', ');
+    await logActivity(env, user, statusChange ? 'cambió estado' : 'editó', 'trabajo', id, `${after.title}${detail ? ' (' + detail + ')' : ''}`);
+    return json({ ok: true });
+  }
+  if (req.method === 'DELETE') {
+    if (user.role !== 'admin') return err('Solo un administrador puede eliminar trabajos', 403);
+    await env.DB.prepare('UPDATE invoices SET job_id = NULL WHERE job_id = ?').bind(id).run();
+    await env.DB.prepare('DELETE FROM jobs WHERE id = ?').bind(id).run();
+    await logActivity(env, user, 'eliminó', 'trabajo', id, before.title);
     return json({ ok: true });
   }
   return err('Método no permitido', 405);
@@ -441,6 +567,8 @@ async function dashboard(env) {
     q(`SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM services WHERE active=1) AS services, (SELECT COUNT(*) FROM products) AS products`),
   ]);
   const exp = await q(`SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date >= ?`, monthStart).first();
+  const jobsOpen = await q(`SELECT COALESCE(SUM(status='pendiente'),0) AS pendiente, COALESCE(SUM(status='en_atencion'),0) AS en_atencion FROM jobs`).first();
+  const reqs = await q(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente' AND active = 1`).first();
   return json({
     month: { billed: month.results[0].billed, profit: round2(month.results[0].gross - exp.t) },
     pending: pending.results[0],
@@ -448,6 +576,8 @@ async function dashboard(env) {
     maintenances: maint.results,
     activity: recent.results,
     counts: counts.results[0],
+    jobs: jobsOpen,
+    pendingUsers: reqs.n,
   });
 }
 
@@ -470,7 +600,7 @@ async function users(req, env, user, id, action) {
   if (user.role !== 'admin') return err('Solo un administrador puede gestionar usuarios', 403);
   if (req.method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT id, username, name, phone, role, active, created_at, password_hash != '!' AS has_password FROM users ORDER BY name`
+      `SELECT id, username, name, phone, cedula, email, address, role, active, created_at, password_hash != '!' AS has_password FROM users ORDER BY name`
     ).all();
     return json(results);
   }
@@ -484,7 +614,7 @@ async function users(req, env, user, id, action) {
     return json({ invite_token: token });
   }
   const body = await req.json().catch(() => ({}));
-  const role = body.role === 'admin' ? 'admin' : 'empleado';
+  const role = ROLES.includes(body.role) ? body.role : 'tecnico';
   if (req.method === 'POST') {
     const username = str(body.username, 60)?.toLowerCase();
     if (!username || !/^[a-z0-9._-]{2,40}$/.test(username)) return err('El usuario debe tener solo letras, números, punto o guion (sin espacios)');
@@ -494,9 +624,10 @@ async function users(req, env, user, id, action) {
     if (exists) return err('Ese usuario ya existe');
     const token = randomToken(20);
     const res = await env.DB.prepare(
-      `INSERT INTO users (username, name, phone, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
-    ).bind(username, str(body.name), str(body.phone, 40), body.password ? await hashPassword(String(body.password)) : '!', role, token).first();
-    await logActivity(env, user, 'creó', 'usuario', res.id, `${username} (${role})`);
+      `INSERT INTO users (username, name, phone, cedula, email, address, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
+    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300),
+      body.password ? await hashPassword(String(body.password)) : '!', role, token).first();
+    await logActivity(env, user, 'creó', 'usuario', res.id, `${username} (${ROLE_NAMES[role]})`);
     return json({ id: res.id, invite_token: token }, 201);
   }
   if (req.method === 'PUT' && id) {
@@ -504,15 +635,17 @@ async function users(req, env, user, id, action) {
     if (!target) return err('No encontrado', 404);
     const active = body.active === false || body.active === 0 ? 0 : 1;
     if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
-    await env.DB.prepare('UPDATE users SET name = ?, phone = ?, role = ?, active = ? WHERE id = ?')
-      .bind(str(body.name) || target.name, body.phone !== undefined ? str(body.phone, 40) : target.phone, role, active, id).run();
+    const keep = (k, max) => (body[k] !== undefined ? str(body[k], max) : target[k]);
+    await env.DB.prepare('UPDATE users SET name = ?, phone = ?, cedula = ?, email = ?, address = ?, role = ?, active = ? WHERE id = ?')
+      .bind(str(body.name) || target.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), role, active, id).run();
+    if (role !== target.role) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
     if (body.password) {
       if (String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
       await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(String(body.password)), id).run();
       await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
     }
     if (!active) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
-    await logActivity(env, user, 'editó', 'usuario', id, `${target.username}: ${role}${active ? '' : ', desactivado'}${body.password ? ', clave cambiada' : ''}`);
+    await logActivity(env, user, role !== target.role ? 'asignó rol' : 'editó', 'usuario', id, `${target.username}: ${ROLE_NAMES[role]}${active ? '' : ', desactivado'}${body.password ? ', clave cambiada' : ''}`);
     return json({ ok: true });
   }
   return err('Método no permitido', 405);
@@ -553,14 +686,35 @@ async function api(req, env) {
     await logActivity(env, { id: res.id, name: str(body.name) }, 'configuró', 'app', null, 'Primer administrador creado');
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
+  if (resource === 'register' && req.method === 'POST') {
+    // La persona llena sus datos; entra "sin rol" hasta que el administrador le asigne uno
+    const body = await req.json();
+    const username = str(body.username, 60)?.toLowerCase();
+    if (!str(body.name)) return err('Escribe tu nombre completo');
+    if (!str(body.cedula)) return err('Escribe tu cédula');
+    if (!str(body.phone)) return err('Escribe tu teléfono');
+    if (!username || !/^[a-z0-9._-]{2,40}$/.test(username)) return err('El usuario debe tener solo letras, números, punto o guion (sin espacios)');
+    if (!body.password || String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
+    const waiting = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente'`).first();
+    if (waiting.n >= 30) return err('Hay muchas solicitudes esperando. Pide al administrador que revise las que ya llegaron.', 429);
+    if (await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first()) return err('Ese usuario ya existe, elige otro');
+    const res = await env.DB.prepare(
+      `INSERT INTO users (username, name, phone, cedula, email, address, password_hash, role) VALUES (?,?,?,?,?,?,?,'pendiente') RETURNING id`
+    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), await hashPassword(String(body.password))).first();
+    const nu = { id: res.id, name: str(body.name) };
+    await logActivity(env, nu, 'solicitó acceso', 'usuario', res.id, `${username} · espera que le asignen un rol`);
+    const token = await createSession(env, res.id);
+    return json({ ok: true }, 201, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  }
   if (resource === 'invite' && id) {
-    const u = await env.DB.prepare(`SELECT id, name, username, active FROM users WHERE invite_token = ? AND invite_expires > datetime('now')`).bind(id).first();
+    const u = await env.DB.prepare(`SELECT id, name, username, active, phone, cedula, email, address FROM users WHERE invite_token = ? AND invite_expires > datetime('now')`).bind(id).first();
     if (!u || !u.active) return err('Este enlace ya se usó o venció. Pide uno nuevo al administrador.', 404);
-    if (req.method === 'GET') return json({ name: u.name, username: u.username });
+    if (req.method === 'GET') return json({ name: u.name, username: u.username, phone: u.phone, cedula: u.cedula, email: u.email, address: u.address });
     const body = await req.json();
     if (!body.password || String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
-    await env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = NULL, invite_expires = NULL WHERE id = ?')
-      .bind(await hashPassword(String(body.password)), u.id).run();
+    const keep = (k, max) => (str(body[k], max) ?? u[k]);
+    await env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = NULL, invite_expires = NULL, name = ?, phone = ?, cedula = ?, email = ?, address = ? WHERE id = ?')
+      .bind(await hashPassword(String(body.password)), str(body.name) || u.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), u.id).run();
     await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id).run();
     const token = await createSession(env, u.id);
     await logActivity(env, u, 'creó su clave y entró', null, u.id, null);
@@ -580,6 +734,23 @@ async function api(req, env) {
 
   const user = await currentUser(req, env);
   if (!user) return err('Inicia sesión', 401);
+
+  // Sin rol: solo puede ver su propia cuenta (espera aprobación)
+  if (user.role === 'pendiente' && !['me', 'logout', 'settings'].includes(resource)) return err('Tu cuenta está esperando que el administrador te asigne un rol', 403);
+  if (user.role === 'pendiente' && resource === 'settings' && req.method !== 'GET') return err('Sin permiso', 403);
+  // Técnico: solo sus trabajos asignados y facturar/cobrar esos trabajos (sin ganancias ni costos)
+  if (user.role === 'tecnico') {
+    const allowed = ['me', 'logout', 'settings', 'jobs', 'invoices', 'whatsapp-log', 'services', 'products'];
+    if (!allowed.includes(resource)) return err('Tu rol de técnico solo tiene acceso a tus trabajos asignados', 403);
+    if (['settings', 'services', 'products'].includes(resource) && req.method !== 'GET') return err('Sin permiso', 403);
+    if (resource === 'invoices' && req.method === 'DELETE') return err('Sin permiso', 403);
+    if (resource === 'services' || resource === 'products') {
+      const { results } = await env.DB.prepare(resource === 'services'
+        ? 'SELECT id, name, category, description, price, offer_price, offer_until, active FROM services WHERE active = 1 ORDER BY name COLLATE NOCASE'
+        : 'SELECT id, name, unit, price, stock FROM products ORDER BY name COLLATE NOCASE').all();
+      return json(results);
+    }
+  }
 
   switch (resource) {
     case 'logout': {
@@ -625,6 +796,13 @@ async function api(req, env) {
     }
     case 'invoices':
       return invoices(req, env, user, id, action);
+    case 'jobs':
+      return jobs(req, env, user, id);
+    case 'technicians': {
+      // Personas a las que se les puede asignar un trabajo
+      const { results } = await env.DB.prepare(`SELECT id, name, role, phone FROM users WHERE active = 1 AND role IN ('tecnico','gerente','admin') ORDER BY CASE role WHEN 'tecnico' THEN 0 ELSE 1 END, name`).all();
+      return json(results);
+    }
     case 'map': {
       // Clientes con sus tipos de servicio (de sus facturas y mantenimientos) y si ya les toca mantenimiento
       const days = num((await getSettings(env)).alert_days, 7);

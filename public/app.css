@@ -265,3 +265,32 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .dot.blink { animation: blink2 1s ease-in-out infinite; }
 @keyframes blink2 { 50% { opacity: .2; } }
 @media (prefers-reduced-motion: reduce) { .pin2.alert::before, .pin2.alert i, .dot.blink { animation: none; } }
+
+/* Trabajos, roles, instructivo y envío por WhatsApp */
+.badge.job-pendiente { background: color-mix(in srgb, #e6a100 18%, transparent); color: #b07a00; }
+.badge.job-en_atencion { background: color-mix(in srgb, #1c7ed6 16%, transparent); color: #1c7ed6; }
+.badge.job-resuelto { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
+.badge.role-admin { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+.badge.role-gerente { background: color-mix(in srgb, #1c7ed6 16%, transparent); color: #1c7ed6; }
+.badge.role-tecnico { background: var(--surface-2); color: var(--text); }
+.badge.role-pendiente { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+:root[data-theme="dark"] .badge.job-pendiente { color: #f0c24b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.job-pendiente { color: #f0c24b; } }
+.item .end { flex-wrap: wrap; justify-content: flex-end; }
+.notice { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; text-decoration: none; color: inherit; border-color: var(--accent); }
+.notice svg { width: 26px; height: 26px; color: var(--accent); flex: none; }
+.guide { display: grid; gap: 10px; }
+.guide details > summary { cursor: pointer; padding: 14px 16px; font-weight: 650; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+.guide details > summary::-webkit-details-marker { display: none; }
+.guide details > summary::after { content: '+'; font-size: 1.3rem; color: var(--accent); }
+.guide details[open] > summary::after { content: '–'; }
+.guide-body { padding: 0 16px 14px; line-height: 1.55; }
+.guide-body ul { padding-left: 20px; margin: 6px 0; }
+.guide-body li { margin: 4px 0; }
+.share-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; align-items: start; }
+.share-prev { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface-2); max-height: 62vh; overflow-y: auto; }
+.share-prev img { display: block; width: 100%; height: auto; }
+.choice { display: grid; gap: 8px; }
+.check.opt { align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+.check.opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+@media (max-width: 760px) { .share-grid { grid-template-columns: 1fr; } .share-prev { max-height: 38vh; } }

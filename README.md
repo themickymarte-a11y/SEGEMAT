@@ -46,3 +46,13 @@ npx wrangler dev
 Abre <http://localhost:8787>.
 
 Casi todas las pantallas (facturas, cotizaciones, ganancias, gastos, inventario, mantenimientos y alertas) tienen botón para **enviar por WhatsApp**.
+
+## Roles y trabajos asignados
+
+- **Administrador:** todo, incluso usuarios, roles y datos de la empresa.
+- **Gerente:** todos los módulos, sin gestionar usuarios.
+- **Técnico:** solo sus trabajos asignados; desde cada trabajo genera la factura, la envía y la marca cobrada. No ve ganancias ni costos.
+- **Registro:** la persona abre `/#/registro`, llena sus datos y queda "sin rol" hasta que el administrador se lo asigna en Usuarios.
+- **Trabajos asignados:** estados Pendiente, En atención y Resuelto, con fecha de creación y antigüedad.
+- **Instructivo:** módulo con la guía de uso de toda la app.
+- **Facturas por WhatsApp:** como imagen (se ve en el chat), PDF adjunto, las dos, o solo enlace.
