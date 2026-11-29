@@ -108,7 +108,7 @@ async function createSession(env, userId) {
 const TABLES = {
   products: {
     label: 'producto',
-    fields: { name: str, sku: str, category: str, unit: str, cost: num, price: num, stock: num, min_stock: num, notes: str },
+    fields: { name: str, sku: str, category: str, unit: str, cost: num, price: num, stock: num, min_stock: num, notes: str, kind: (v) => (v === 'gastable' ? 'gastable' : 'venta') },
     required: ['name'],
     order: 'name COLLATE NOCASE',
   },
@@ -184,6 +184,10 @@ async function crud(req, env, user, table, id) {
     await logActivity(env, user, 'creó', def.label, res.id, data.name || data.title || data.description);
     return json({ id: res.id }, 201);
   }
+  if ((method === 'PUT' || method === 'DELETE') && id && table === 'expenses') {
+    const ex = await env.DB.prepare('SELECT petty_id FROM expenses WHERE id = ?').bind(id).first();
+    if (ex && ex.petty_id) return err('Este gasto viene de la caja chica: cámbialo o elimínalo en Caja chica');
+  }
   if (method === 'PUT' && id) {
     const data = pick(def, await req.json(), true);
     const keys = Object.keys(data);
@@ -231,13 +235,13 @@ async function nextNumber(env, kind) {
 }
 
 function cleanItems(items) {
-  if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Agrega al menos una línea');
+  if (!Array.isArray(items) || !items.some((i) => i.item_type !== 'interno')) throw new HttpError(400, 'Agrega al menos un servicio o línea para el cliente');
   return items.map((it) => ({
-    item_type: ['servicio', 'producto', 'otro'].includes(it.item_type) ? it.item_type : 'otro',
+    item_type: ['servicio', 'producto', 'otro', 'interno'].includes(it.item_type) ? it.item_type : 'otro',
     ref_id: it.ref_id ? num(it.ref_id) : null,
     description: str(it.description, 500) || 'Sin descripción',
     qty: num(it.qty, 1),
-    unit_price: num(it.unit_price),
+    unit_price: it.item_type === 'interno' ? 0 : num(it.unit_price),
     unit_cost: num(it.unit_cost),
   }));
 }
@@ -254,7 +258,7 @@ function totals(items, discount, taxRate) {
 // Ajusta el inventario: sign = -1 descuenta, +1 devuelve
 function stockStatements(env, items, sign) {
   return items
-    .filter((i) => i.item_type === 'producto' && i.ref_id)
+    .filter((i) => (i.item_type === 'producto' || i.item_type === 'interno') && i.ref_id)
     .map((i) => env.DB.prepare(`UPDATE products SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?`).bind(sign * i.qty, i.ref_id));
 }
 const affectsStock = (inv) => inv.kind === 'factura' && inv.status !== 'anulada';
@@ -275,7 +279,7 @@ async function fillCosts(env, items) {
   for (const it of items) {
     it.unit_cost = 0;
     if (!it.ref_id) continue;
-    const table = it.item_type === 'servicio' ? 'services' : it.item_type === 'producto' ? 'products' : null;
+    const table = it.item_type === 'servicio' ? 'services' : (it.item_type === 'producto' || it.item_type === 'interno') ? 'products' : null;
     if (!table) continue;
     const r = await env.DB.prepare(`SELECT cost FROM ${table} WHERE id = ?`).bind(it.ref_id).first();
     it.unit_cost = r ? num(r.cost) : 0;
@@ -498,6 +502,91 @@ async function jobs(req, env, user, id) {
   return err('Método no permitido', 405);
 }
 
+// ---------- compras de materiales y caja chica ----------
+// Comprar materiales no es un gasto: suben el inventario. Se vuelven costo cuando se usan en un trabajo o factura.
+async function purchases(req, env, user) {
+  if (req.method === 'GET') {
+    const { results } = await env.DB.prepare(`SELECT p.*, u.name AS created_by_name FROM purchases p LEFT JOIN users u ON u.id = p.created_by ORDER BY p.date DESC, p.id DESC LIMIT 300`).all();
+    return json(results);
+  }
+  if (req.method !== 'POST') return err('Método no permitido', 405);
+  const b = await req.json();
+  const prod = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(num(b.product_id)).first();
+  if (!prod) return err('Elige el material');
+  const qty = num(b.qty), unit = num(b.unit_cost);
+  if (qty <= 0) return err('Escribe la cantidad comprada');
+  const total = round2(qty * unit), date = str(b.date) || today();
+  const stockBefore = Math.max(0, num(prod.stock));
+  const newCost = stockBefore + qty > 0 ? round2((stockBefore * num(prod.cost) + qty * unit) / (stockBefore + qty)) : unit;
+  const fromPetty = b.paid_from === 'caja';
+  const res = await env.DB.prepare(
+    `INSERT INTO purchases (date, product_id, product_name, qty, unit_cost, total, supplier, paid_from, created_by) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`
+  ).bind(date, prod.id, prod.name, qty, unit, total, str(b.supplier, 120), fromPetty ? 'caja' : 'otra', user.id).first();
+  const stmts = [env.DB.prepare(`UPDATE products SET stock = stock + ?, cost = ?, updated_at = datetime('now') WHERE id = ?`).bind(qty, newCost, prod.id)];
+  if (fromPetty) {
+    const pc = await env.DB.prepare(
+      `INSERT INTO petty_cash (date, type, amount, category, description, job_id, purchase_id, created_by) VALUES (?, 'gasto', ?, 'Compra de materiales', ?, ?, ?, ?) RETURNING id`
+    ).bind(date, total, `${qty} ${prod.unit || ''} de ${prod.name}${b.supplier ? ' (' + str(b.supplier, 120) + ')' : ''}`.replace(/\s+/g, ' '), b.job_id ? num(b.job_id) : null, res.id, user.id).first();
+    stmts.push(env.DB.prepare('UPDATE purchases SET petty_id = ? WHERE id = ?').bind(pc.id, res.id));
+  }
+  await env.DB.batch(stmts);
+  await logActivity(env, user, 'compró', 'material', prod.id, `${qty} ${prod.unit || ''} de ${prod.name} · RD$ ${total}${fromPetty ? ' (caja chica)' : ''}`);
+  return json({ id: res.id, cost: newCost }, 201);
+}
+
+const PETTY_SELECT = `SELECT pc.*, j.title AS job_title, u.name AS created_by_name FROM petty_cash pc LEFT JOIN jobs j ON j.id = pc.job_id LEFT JOIN users u ON u.id = pc.created_by`;
+async function pettyCash(req, env, user, id) {
+  if (req.method === 'GET') {
+    const { results } = await env.DB.prepare(`${PETTY_SELECT} ORDER BY pc.date, pc.id`).all();
+    return json(results);
+  }
+  const b = req.method === 'DELETE' ? {} : await req.json();
+  const clean = () => {
+    const type = b.type === 'deposito' ? 'deposito' : 'gasto';
+    const amount = round2(num(b.amount));
+    if (amount <= 0) throw new HttpError(400, 'Escribe el monto');
+    if (type === 'gasto' && !str(b.description)) throw new HttpError(400, 'Escribe en qué se usó el dinero');
+    return { type, amount, date: str(b.date) || today(), category: type === 'deposito' ? 'Depósito' : (str(b.category, 60) || 'Otros'),
+      description: str(b.description, 300) || (type === 'deposito' ? 'Depósito a caja chica' : ''), job_id: b.job_id ? num(b.job_id) : null };
+  };
+  const expDesc = (d) => `Caja chica: ${d.description}`;
+  if (req.method === 'POST' && !id) {
+    const d = clean();
+    const res = await env.DB.prepare(`INSERT INTO petty_cash (date, type, amount, category, description, job_id, created_by) VALUES (?,?,?,?,?,?,?) RETURNING id`)
+      .bind(d.date, d.type, d.amount, d.category, d.description, d.job_id, user.id).first();
+    if (d.type === 'gasto') {
+      // Un gasto de caja chica también cuenta como gasto de la empresa (para la ganancia real)
+      const ex = await env.DB.prepare(`INSERT INTO expenses (date, category, description, amount, created_by, petty_id) VALUES (?,?,?,?,?,?) RETURNING id`)
+        .bind(d.date, d.category, expDesc(d), d.amount, user.id, res.id).first();
+      await env.DB.prepare('UPDATE petty_cash SET expense_id = ? WHERE id = ?').bind(ex.id, res.id).run();
+    }
+    await logActivity(env, user, d.type === 'deposito' ? 'depositó en' : 'registró gasto de', 'caja chica', res.id, `${d.description} · RD$ ${d.amount}`);
+    return json({ id: res.id }, 201);
+  }
+  const before = id ? await env.DB.prepare('SELECT * FROM petty_cash WHERE id = ?').bind(id).first() : null;
+  if (!before) return err('No encontrado', 404);
+  if (before.purchase_id) return err('Este movimiento es una compra de material. Se registró en Inventario y no se puede cambiar aquí.');
+  if (req.method === 'PUT') {
+    const d = clean();
+    if (d.type !== before.type) return err('No se puede cambiar un depósito por un gasto. Elimínalo y regístralo de nuevo.');
+    await env.DB.prepare(`UPDATE petty_cash SET date = ?, amount = ?, category = ?, description = ?, job_id = ?, updated_at = datetime('now') WHERE id = ?`)
+      .bind(d.date, d.amount, d.category, d.description, d.job_id, id).run();
+    if (before.expense_id) await env.DB.prepare(`UPDATE expenses SET date = ?, category = ?, description = ?, amount = ?, updated_at = datetime('now') WHERE id = ?`)
+      .bind(d.date, d.category, expDesc(d), d.amount, before.expense_id).run();
+    await logActivity(env, user, 'editó', 'caja chica', id, `${d.description} · RD$ ${before.amount} → RD$ ${d.amount}`);
+    return json({ ok: true });
+  }
+  if (req.method === 'DELETE') {
+    if (user.role !== 'admin') return err('Solo un administrador puede eliminar movimientos de caja chica', 403);
+    const stmts = [env.DB.prepare('DELETE FROM petty_cash WHERE id = ?').bind(id)];
+    if (before.expense_id) stmts.push(env.DB.prepare('DELETE FROM expenses WHERE id = ?').bind(before.expense_id));
+    await env.DB.batch(stmts);
+    await logActivity(env, user, 'eliminó', 'caja chica', id, `${before.description} · RD$ ${before.amount}`);
+    return json({ ok: true });
+  }
+  return err('Método no permitido', 405);
+}
+
 // ---------- reportes ----------
 async function stats(req, env) {
   const url = new URL(req.url);
@@ -523,7 +612,7 @@ async function stats(req, env) {
     `SELECT MAX(it.description) AS description, it.item_type, SUM(it.qty) AS qty, SUM(it.qty*it.unit_price) AS income,
             SUM(it.qty*(it.unit_price - it.unit_cost)) AS profit
      FROM invoice_items it JOIN invoices i ON i.id = it.invoice_id
-     WHERE i.kind='factura' AND i.status!='anulada' AND i.date BETWEEN ? AND ?
+     WHERE i.kind='factura' AND i.status!='anulada' AND it.item_type != 'interno' AND i.date BETWEEN ? AND ?
      GROUP BY it.item_type, COALESCE(CAST(it.ref_id AS TEXT), it.description) ORDER BY profit DESC LIMIT 30`
   ).bind(from, to).all();
 
@@ -583,7 +672,7 @@ async function dashboard(env) {
 }
 
 // ---------- ajustes y usuarios ----------
-const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message'];
+const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message', 'petty_fund'];
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
   const s = {
@@ -591,6 +680,7 @@ async function getSettings(env) {
     tax_rate: '18', invoice_footer: 'Gracias por preferirnos.',
     offer_message: '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:',
     alert_days: '7',
+    petty_fund: '10000',
     maint_message: 'Hola {cliente}, le saluda {empresa}. Le recordamos que ya le toca el mantenimiento de "{servicio}" ({fecha}). ¿Le agendamos la visita?',
   };
   for (const r of results) s[r.key] = r.value;
@@ -754,7 +844,7 @@ async function api(req, env) {
     if (resource === 'services' || resource === 'products') {
       const { results } = await env.DB.prepare(resource === 'services'
         ? 'SELECT id, name, category, description, price, offer_price, offer_until, active FROM services WHERE active = 1 ORDER BY name COLLATE NOCASE'
-        : 'SELECT id, name, unit, price, stock FROM products ORDER BY name COLLATE NOCASE').all();
+        : 'SELECT id, name, unit, price, stock, kind FROM products ORDER BY name COLLATE NOCASE').all();
       return json(results);
     }
   }
@@ -805,6 +895,10 @@ async function api(req, env) {
       return invoices(req, env, user, id, action);
     case 'jobs':
       return jobs(req, env, user, id);
+    case 'purchases':
+      return purchases(req, env, user);
+    case 'petty':
+      return pettyCash(req, env, user, id);
     case 'technicians': {
       // Personas a las que se les puede asignar un trabajo
       const { results } = await env.DB.prepare(`SELECT id, name, role, phone, segment FROM users WHERE active = 1 AND role IN ('tecnico','gerente','admin') ORDER BY CASE role WHEN 'tecnico' THEN 0 ELSE 1 END, name`).all();

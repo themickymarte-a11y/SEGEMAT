@@ -105,6 +105,8 @@
     check: '<path d="M20 6 9 17l-5-5"/>',
     tag: '<path d="M20 12 12 20 3 11V3h8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
     download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+    cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
+    minus: '<path d="M5 12h14"/>',
     briefcase: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
     book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/>',
     image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
@@ -341,6 +343,7 @@
     ['mantenimientos', 'Mantenimientos', 'cal'],
     ['ganancias', 'Ganancias', 'chart'],
     ['gastos', 'Gastos', 'wallet'],
+    ['caja', 'Caja chica', 'cash'],
     'sep',
     ['actividad', 'Actividad', 'log'],
     ['usuarios', 'Usuarios', 'shield'],
@@ -496,7 +499,9 @@
     const jobId = job ? job.id : invoice?.job_id || null;
     const lockClient = !staff;
     kind = inv.kind;
-    let items = inv.items.map((i) => ({ ...i }));
+    let items = inv.items.filter((i) => i.item_type !== 'interno').map((i) => ({ ...i }));
+    let mats = inv.items.filter((i) => i.item_type === 'interno').map((i) => ({ ...i }));
+    const prodSorted = [...products].sort((a, b) => (a.kind === 'gastable' ? 0 : 1) - (b.kind === 'gastable' ? 0 : 1) || a.name.localeCompare(b.name));
     const label = kind === 'factura' ? 'factura' : 'cotización';
     const activeServices = services.filter((s) => s.active);
     const m = modal({
@@ -517,6 +522,13 @@
           </div>
           <div class="lines" id="lines"></div>
         </div>
+        <div class="card pad internal">
+          <h3 style="margin:0 0 4px">Materiales que se gastan (el cliente no los ve)</h3>
+          <p class="small muted" style="margin:0 0 10px">Tornillos, cables, cinta, pegamento… Salen del inventario${staff ? ' y cuentan como costo para saber la ganancia real' : ''}. En la factura el cliente solo ve la mano de obra.</p>
+          <select data-add-mat style="width:100%"><option value="">+ Agregar material que se gasta…</option>${prodSorted.map((p) => `<option value="${p.id}">${esc(p.name)}${p.kind === 'gastable' ? ' (gastable)' : ''}${staff ? ' · costo ' + money(p.cost) : ''} · quedan ${+p.stock} ${esc(p.unit || '')}</option>`).join('')}</select>
+          <div class="lines" id="mats" style="margin-top:10px"></div>
+          <div data-mat-sum></div>
+        </div>
         <div class="row" style="align-items:end">
           ${field('Descuento (RD$)', 'discount', inv.discount || '', 'number', 'min="0" step="0.01" inputmode="decimal"')}
           <label class="check" style="min-height:42px"><input type="checkbox" name="itbis" ${inv.tax_rate > 0 ? 'checked' : ''}> Aplicar ITBIS (${esc(state.settings.tax_rate || 18)}%)</label>
@@ -529,10 +541,10 @@
         label: invoice ? 'Guardar cambios' : `Crear ${label}`, primary: true,
         onClick: async (d) => {
           const f = formData(d);
-          if (!items.length) throw new Error('Agrega al menos un servicio o material');
+          if (!items.length) throw new Error('Agrega al menos un servicio, material o línea para el cliente');
           const body = {
             kind, client_id: lockClient ? inv.client_id : (f.client_id || null), job_id: jobId, date: f.date, due_date: f.due_date || null, notes: f.notes,
-            discount: +f.discount || 0, tax_rate: f.itbis ? +(state.settings.tax_rate || 18) : 0, status: f.status, items,
+            discount: +f.discount || 0, tax_rate: f.itbis ? +(state.settings.tax_rate || 18) : 0, status: f.status, items: [...items, ...mats],
           };
           let id = invoice?.id;
           if (invoice) await api('invoices/' + invoice.id, { method: 'PUT', body });
@@ -576,7 +588,47 @@
       $('#sum', d).innerHTML = `<div><span class="muted">Subtotal</span><span class="num">${money(sub)}</span></div>
         ${disc ? `<div><span class="muted">Descuento</span><span class="num">- ${money(disc)}</span></div>` : ''}
         ${rate ? `<div><span class="muted">ITBIS ${rate}%</span><span class="num">${money(tax)}</span></div>` : ''}
-        <div class="grand"><span>Total</span><span class="num">${money(sub - disc + tax)}</span></div>`;
+        <div class="grand"><span>Total</span><span class="num">${money(sub - disc + tax)}</span></div>
+        ${staff ? (() => {
+          const cost = items.reduce((s, i) => s + i.qty * (+i.unit_cost || 0), 0) + mats.reduce((s, i) => s + i.qty * (+i.unit_cost || 0), 0);
+          const gain = sub - disc - cost;
+          return `<div class="small"><span class="muted">Costo total (servicios, materiales y gastables)</span><span class="num">${money(cost)}</span></div>
+            <div class="small"><span class="muted">Ganancia estimada (sin ITBIS)</span><span class="num" style="color:${gain >= 0 ? 'var(--green)' : 'var(--red)'}">${money(gain)}</span></div>`;
+        })() : ''}`;
+    };
+    const drawMats = () => {
+      $('#mats', d).innerHTML = mats.map((it, i) => `
+        <div class="line mat" data-m="${i}">
+          <input class="desc" value="${esc(it.description)}" disabled>
+          <input data-k="qty" type="number" step="any" min="0" inputmode="decimal" value="${+it.qty}" title="Cantidad">
+          ${staff ? `<input data-k="unit_cost" type="number" step="0.01" min="0" inputmode="decimal" value="${+it.unit_cost}" title="Costo por unidad">
+          <div class="total">${money(it.qty * it.unit_cost)}</div>` : '<div></div><div></div>'}
+          <button type="button" class="btn ghost icon danger" data-del aria-label="Quitar">${icon('trash')}</button>
+        </div>`).join('');
+      $$('.line.mat', d).forEach((row) => {
+        const i = +row.dataset.m;
+        $$('[data-k]', row).forEach((inp) => (inp.oninput = () => {
+          mats[i][inp.dataset.k] = +inp.value || 0;
+          const t = $('.total', row); if (t) t.textContent = money(mats[i].qty * mats[i].unit_cost);
+          drawMatSum(); drawSum();
+        }));
+        $('[data-del]', row).onclick = () => { mats.splice(i, 1); drawMats(); };
+      });
+      drawMatSum(); drawSum();
+    };
+    const drawMatSum = () => {
+      const c = mats.reduce((s, i) => s + i.qty * (+i.unit_cost || 0), 0);
+      $('[data-mat-sum]', d).innerHTML = mats.length && staff ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px">
+        <span class="small">Costo de estos materiales: <b>${money(c)}</b></span>
+        <button type="button" class="btn sm" data-to-labor>${icon('plus')}Sumar ${money(c)} a la mano de obra</button></div>` : '';
+      const b = $('[data-to-labor]', d);
+      if (b) b.onclick = () => {
+        // El costo de los gastables se cobra dentro de la mano de obra (el cliente no ve el detalle)
+        const labor = items.find((x) => x.item_type === 'servicio') || items.find((x) => x.item_type === 'otro');
+        if (labor) labor.unit_price = Math.round((labor.unit_price + c / (labor.qty || 1)) * 100) / 100;
+        else items.push({ item_type: 'otro', ref_id: null, description: 'Mano de obra y materiales', qty: 1, unit_price: Math.round(c * 100) / 100, unit_cost: 0 });
+        drawLines(); toast(`Se sumaron ${money(c)} a "${(labor || items[items.length - 1]).description}"`);
+      };
     };
     $('[data-add-service]', d).onchange = (e) => {
       const s = services.find((x) => x.id == e.target.value); e.target.value = '';
@@ -586,6 +638,10 @@
       const p = products.find((x) => x.id == e.target.value); e.target.value = '';
       if (p) { items.push({ item_type: 'producto', ref_id: p.id, description: p.name, qty: 1, unit_price: +p.price, unit_cost: +p.cost || 0 }); drawLines(); }
     };
+    $('[data-add-mat]', d).onchange = (e) => {
+      const p = products.find((x) => x.id == e.target.value); e.target.value = '';
+      if (p) { mats.push({ item_type: 'interno', ref_id: p.id, description: p.name + (p.unit ? ` (${p.unit})` : ''), qty: 1, unit_price: 0, unit_cost: +p.cost || 0 }); drawMats(); }
+    };
     $('[data-add-free]', d).onclick = () => { items.push({ item_type: 'otro', ref_id: null, description: '', qty: 1, unit_price: 0, unit_cost: 0 }); drawLines(); $$('.line .desc', d).pop()?.focus(); };
     $('[name=discount]', d).oninput = drawSum;
     $('[name=itbis]', d).onchange = drawSum;
@@ -593,12 +649,12 @@
       const list = await load('clients', true);
       $('[name=client_id]', d).innerHTML = '<option value="">Cliente general</option>' + list.map((c) => `<option value="${c.id}" ${c.id == id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
     });
-    drawLines();
+    drawLines(); drawMats();
   }
 
   function invoiceMessage(inv) {
     const kindName = inv.kind === 'factura' ? 'factura' : 'cotización';
-    const lines = inv.items.map((i) => `• ${i.description}${+i.qty !== 1 ? ' x' + +i.qty : ''}: ${money(i.qty * i.unit_price)}`).join('\n');
+    const lines = inv.items.filter((i) => i.item_type !== 'interno').map((i) => `• ${i.description}${+i.qty !== 1 ? ' x' + +i.qty : ''}: ${money(i.qty * i.unit_price)}`).join('\n');
     return `Hola${inv.client_name ? ' ' + inv.client_name.split(' ')[0] : ''}, le saluda ${state.settings.company_name || 'SEGEMAT'}.\n\n` +
       `Le enviamos su ${kindName} *${inv.number}* del ${dateFmt(inv.date)}:\n${lines}\n\n*Total: ${money(inv.total)}*` +
       (inv.kind === 'factura' ? `\nEstado: ${inv.status === 'cobrada' ? 'Pagada ✅' : 'Pendiente de pago'}` : '') +
@@ -682,7 +738,7 @@
         ${isF ? `<div class="toolbar"><span class="small muted">Cambiar estado:</span><div class="tabs">${(staff ? ['pendiente', 'cobrada', 'anulada'] : ['pendiente', 'cobrada']).map((s) => `<button data-status="${s}" class="${inv.status === s ? 'active' : ''}">${statusName(s)}</button>`).join('')}</div></div>` :
           `<div class="toolbar"><button class="btn primary sm" data-convert>${icon('check')}Convertir en factura</button></div>`}
         <div class="table-wrap card"><table class="data"><thead><tr><th>Descripción</th><th class="right hide-mobile">Cant.</th><th class="right hide-mobile">Precio</th><th class="right">Importe</th></tr></thead><tbody>
-          ${inv.items.map((i) => `<tr><td>${esc(i.description)}<div class="small muted only-mobile">${+i.qty} × ${money(i.unit_price)}</div></td><td class="right num hide-mobile">${+i.qty}</td><td class="right num hide-mobile">${money(i.unit_price)}</td><td class="right num" style="white-space:nowrap">${money(i.qty * i.unit_price)}</td></tr>`).join('')}
+          ${inv.items.filter((i) => i.item_type !== 'interno').map((i) => `<tr><td>${esc(i.description)}<div class="small muted only-mobile">${+i.qty} × ${money(i.unit_price)}</div></td><td class="right num hide-mobile">${+i.qty}</td><td class="right num hide-mobile">${money(i.unit_price)}</td><td class="right num" style="white-space:nowrap">${money(i.qty * i.unit_price)}</td></tr>`).join('')}
         </tbody></table></div>
         <div class="sum"><div><span class="muted">Subtotal</span><span class="num">${money(inv.subtotal)}</span></div>
           ${inv.discount ? `<div><span class="muted">Descuento</span><span class="num">- ${money(inv.discount)}</span></div>` : ''}
@@ -692,6 +748,10 @@
           <div class="small"><span class="muted">Ganancia (sin ITBIS)</span><span class="num" style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${money(profit)}</span></div>` : ''}
         </div>
         ${inv.notes ? `<p class="small" style="white-space:pre-wrap"><b>Notas:</b> ${esc(inv.notes)}</p>` : ''}
+        ${inv.items.some((i) => i.item_type === 'interno') ? `<div class="card pad internal" style="margin-top:12px"><h3 style="margin:0 0 6px">Materiales gastados (interno, el cliente no los ve)</h3>
+          <div class="list">${inv.items.filter((i) => i.item_type === 'interno').map((i) => `<div class="item" style="cursor:default;padding:6px 0"><div class="main"><div class="title" style="font-weight:500">${esc(i.description)}</div></div>
+            <div class="end num">${+i.qty}${staff ? ` × ${money(i.unit_cost)} = <b>${money(i.qty * i.unit_cost)}</b>` : ''}</div></div>`).join('')}</div>
+          ${staff ? `<div class="small" style="text-align:right;margin-top:6px">Total en materiales gastados: <b>${money(inv.items.filter((i) => i.item_type === 'interno').reduce((s, i) => s + i.qty * i.unit_cost, 0))}</b></div>` : ''}</div>` : ''}
         <p class="small muted">Creada por ${esc(inv.created_by_name || '—')}</p>`,
       buttons,
       onOpen: (d, close) => {
@@ -1021,15 +1081,15 @@
   }
 
   // ================= INVENTARIO =================
-  let prodSearch = '';
+  let prodKind = 'todos', prodSearch = '';
   PAGES.inventario = async (main) => {
-    const [products, yearStats] = await Promise.all([load('products', true), api(`stats?from=${today().slice(0, 4)}-01-01&to=${today()}`)]);
+    const [products, yearStats, buys] = await Promise.all([load('products', true), api(`stats?from=${today().slice(0, 4)}-01-01&to=${today()}`), api('purchases')]);
     const prodProfit = yearStats.topProfit.filter((t) => t.item_type === 'producto');
     const value = products.reduce((s, p) => s + p.stock * p.cost, 0);
     const low = products.filter((p) => p.stock <= p.min_stock).length;
     main.innerHTML = `
-      <div class="page-head"><div><h1>Inventario</h1><div class="muted small">Materiales, precios y existencia</div></div>
-        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar lista</button><button class="btn primary" data-new>${icon('plus')}Nuevo material</button></div></div>
+      <div class="page-head"><div><h1>Inventario</h1><div class="muted small">Materiales de venta y materiales gastables (tornillos, cables…), con existencia y costo</div></div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar lista</button><button class="btn" data-buy>${icon('box')}Registrar compra</button><button class="btn primary" data-new>${icon('plus')}Nuevo material</button></div></div>
       <div class="grid kpis">
         <div class="card kpi"><div class="label">Productos</div><div class="value">${products.length}</div></div>
         <div class="card kpi"><div class="label">Valor del inventario (al costo)</div><div class="value">${money(value)}</div></div>
@@ -1039,24 +1099,32 @@
         <div class="list">${prodProfit.slice(0, 5).map((t, i) => `<div class="item" style="cursor:default"><div class="avatar" style="width:28px;height:28px;font-size:.8rem">${i + 1}</div>
           <div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Vendido: ${+t.qty} · ${money(t.income)}</div></div>
           <div class="end num"><b style="color:var(--green)">${money(t.profit)}</b><span class="small muted">${t.income ? Math.round((t.profit / t.income) * 100) : 0}% margen</span></div></div>`).join('')}</div></div>` : ''}
-      <div class="toolbar"><input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
+      <div class="toolbar"><div class="tabs">${[['todos', 'Todos'], ['venta', 'Para vender'], ['gastable', 'Gastables']].map(([k, t]) => `<button data-kind="${k}" class="${prodKind === k ? 'active' : ''}">${t} (${k === 'todos' ? products.length : products.filter((p) => (p.kind || 'venta') === k).length})</button>`).join('')}</div>
+        <input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
       <div class="card table-wrap"><table class="data"><thead><tr><th>Material</th><th class="right">Existencia</th><th class="right hide-mobile">Costo</th><th class="right">Precio</th><th class="right hide-mobile">Margen</th><th></th></tr></thead><tbody id="prod-body"></tbody></table></div>`;
     const draw = () => {
       const q = prodSearch.toLowerCase();
-      const list = products.filter((p) => !q || [p.name, p.sku, p.category].join(' ').toLowerCase().includes(q));
+      const list = products.filter((p) => (prodKind === 'todos' || (p.kind || 'venta') === prodKind) && (!q || [p.name, p.sku, p.category].join(' ').toLowerCase().includes(q)));
       $('#prod-body').innerHTML = list.length ? list.map((p) => {
         const margin = p.price > 0 ? Math.round(((p.price - p.cost) / p.price) * 100) : 0;
-        return `<tr class="click" data-id="${p.id}"><td><div style="font-weight:600">${esc(p.name)}</div><div class="small muted">${esc([p.sku, p.category].filter(Boolean).join(' · '))}</div></td>
+        return `<tr class="click" data-id="${p.id}"><td><div style="font-weight:600">${esc(p.name)}</div><div class="small muted">${p.kind === 'gastable' ? '<span class="badge neutral">Gastable</span> ' : ''}${esc([p.sku, p.category].filter(Boolean).join(' · '))}</div></td>
           <td class="right"><span class="badge ${p.stock <= p.min_stock ? 'low' : 'ok'}">${+p.stock} ${esc(p.unit || '')}</span></td>
-          <td class="right num hide-mobile">${money(p.cost)}</td><td class="right num">${money(p.price)}</td><td class="right num hide-mobile">${margin}%</td>
-          <td class="right" style="white-space:nowrap"><button class="btn sm" data-adj="${p.id}" title="Entrada o salida">±</button></td></tr>`;
+          <td class="right num hide-mobile">${money(p.cost)}</td><td class="right num">${p.kind === 'gastable' && !p.price ? '<span class="muted small">Interno</span>' : money(p.price)}</td><td class="right num hide-mobile">${p.kind === 'gastable' && !p.price ? '—' : margin + '%'}</td>
+          <td class="right" style="white-space:nowrap"><button class="btn sm" data-buyp="${p.id}" title="Registrar compra">${icon('plus')}<span class="hide-mobile">Compra</span></button> <button class="btn sm" data-adj="${p.id}" title="Salida o ajuste">±</button></td></tr>`;
       }).join('') : `<tr><td colspan="6"><div class="empty">${products.length ? 'No hay resultados.' : 'Aún no hay materiales. Agrega el primero.'}</div></td></tr>`;
-      $$('#prod-body tr.click').forEach((tr) => (tr.onclick = (e) => { if (e.target.closest('[data-adj]')) return; productEditor(products.find((p) => p.id === +tr.dataset.id)); }));
+      $$('[data-buyp]').forEach((b) => (b.onclick = () => purchaseEditor(products.find((p) => p.id === +b.dataset.buyp))));
+      $$('#prod-body tr.click').forEach((tr) => (tr.onclick = (e) => { if (e.target.closest('[data-adj],[data-buyp]')) return; productEditor(products.find((p) => p.id === +tr.dataset.id)); }));
       $$('[data-adj]').forEach((b) => (b.onclick = () => stockAdjust(products.find((p) => p.id === +b.dataset.adj))));
     };
     draw();
     $('.search', main).oninput = debounce((e) => { prodSearch = e.target.value; draw(); }, 120);
     $('[data-new]', main).onclick = () => productEditor(null);
+    $('[data-buy]', main).onclick = () => purchaseEditor(null);
+    $$('[data-kind]', main).forEach((b) => (b.onclick = () => { prodKind = b.dataset.kind; refresh(); }));
+    main.insertAdjacentHTML('beforeend', `<div class="card" style="margin-top:14px"><div class="card-head"><h2>Últimas compras de materiales</h2></div>
+      <div class="list">${buys.length ? buys.slice(0, 15).map((b) => `<div class="item" style="cursor:default"><div class="main"><div class="title">${esc(b.product_name)}</div>
+        <div class="sub">${dateFmt(b.date)} · ${+b.qty} × ${money(b.unit_cost)}${b.supplier ? ' · ' + esc(b.supplier) : ''}${b.paid_from === 'caja' ? ' · Caja chica' : ''}</div></div>
+        <div class="end num"><b>${money(b.total)}</b></div></div>`).join('') : '<div class="empty">Aún no hay compras. Usa "Registrar compra" cuando compres materiales.</div>'}</div></div>`);
     $('[data-share]', main).onclick = () => {
       const lowList = products.filter((p) => p.stock <= p.min_stock);
       shareWhatsApp(`*${state.settings.company_name || 'SEGEMAT'} · Inventario* (${dateFmt(today())})\n\n` +
@@ -1065,8 +1133,8 @@
     };
   };
 
-  function productEditor(p) {
-    p = p || { unit: 'unidad' };
+  function productEditor(p, after) {
+    p = p || { unit: 'unidad', kind: prodKind === 'gastable' ? 'gastable' : 'venta' };
     const buttons = [];
     if (p.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
       if (!(await confirmBox(`¿Eliminar "${p.name}" del inventario?`))) return false;
@@ -1076,14 +1144,17 @@
       label: 'Guardar', primary: true, onClick: async (d) => {
         const f = formData(d);
         if (!f.name.trim()) throw new Error('Escribe el nombre');
-        if (p.id) await api('products/' + p.id, { method: 'PUT', body: f }); else await api('products', { method: 'POST', body: f });
-        invalidate('products'); toast('Guardado'); refresh();
+        let id = p.id;
+        if (p.id) await api('products/' + p.id, { method: 'PUT', body: f }); else id = (await api('products', { method: 'POST', body: f })).id;
+        invalidate('products'); toast('Guardado');
+        if (after) after(id); else refresh();
       },
     });
     modal({
       title: p.id ? 'Editar material' : 'Nuevo material',
       body: `<div class="form">
-        ${field('Nombre', 'name', p.name, 'text', 'required placeholder="Ej.: Plancha de Sheetrock 4x8"')}
+        ${field('Nombre', 'name', p.name, 'text', 'required placeholder="Ej.: Plancha de Sheetrock 4x8, Tornillo 1 1/4"')}
+        ${select('Tipo', 'kind', [['venta', 'Material de venta (se le cobra al cliente como material)'], ['gastable', 'Material gastable (tornillos, cables… va dentro de la mano de obra)']], p.kind || 'venta')}
         <div class="row">${field('Código (opcional)', 'sku', p.sku)}${field('Categoría', 'category', p.category, 'text', 'list="prod-cats"')}${datalist('prod-cats', SERVICE_CATEGORIES)}</div>
         <div class="row">${field('Costo (RD$)', 'cost', p.cost ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}${field('Precio de venta (RD$)', 'price', p.price ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}</div>
         <div class="row">${field('Existencia', 'stock', p.stock ?? '', 'number', 'step="any" inputmode="decimal"')}${field('Avisar cuando queden', 'min_stock', p.min_stock ?? '', 'number', 'step="any" inputmode="decimal"')}${field('Unidad', 'unit', p.unit, 'text', 'list="units"')}${datalist('units', ['unidad', 'plancha', 'galón', 'cubeta', 'saco', 'pie', 'metro', 'm²', 'rollo', 'caja', 'libra', 'kit'])}</div>
@@ -1097,16 +1168,18 @@
     modal({
       title: `Entrada / salida: ${p.name}`,
       body: `<div class="form"><p class="muted small" style="margin:0">Existencia actual: <b>${+p.stock} ${esc(p.unit || '')}</b></p>
-        ${select('Movimiento', 'type', [['in', 'Entrada (compra o devolución)'], ['out', 'Salida (uso, pérdida)']], 'in')}
+        ${select('Movimiento', 'type', [['out', 'Salida (uso fuera de una factura, pérdida, daño)'], ['in', 'Entrada sin compra (devolución, regalo)'], ['set', 'Ajuste: corregir la existencia después de contar']], 'out')}
         ${field('Cantidad', 'qty', '', 'number', 'min="0" step="any" inputmode="decimal" required')}
-        <label class="check"><input type="checkbox" name="expense"> Registrar la compra como gasto (cantidad × costo)</label></div>`,
+        <label class="check" data-expwrap><input type="checkbox" name="expense" checked> Contar la salida como gasto (cantidad × costo ${money(p.cost)})</label>
+        <p class="small muted" style="margin:0">Para una compra usa el botón <b>Compra</b>: así se guarda el precio y el suplidor.</p></div>`,
+      onOpen: (d) => { $('[name=type]', d).onchange = (e) => $('[data-expwrap]', d).classList.toggle('hidden', e.target.value !== 'out'); },
       buttons: [{ label: 'Cancelar' }, {
         label: 'Aplicar', primary: true, onClick: async (d) => {
           const f = formData(d); const q = +f.qty;
-          if (!q) throw new Error('Escribe la cantidad');
-          const stock = f.type === 'in' ? p.stock + q : p.stock - q;
+          if (!q && f.type !== 'set') throw new Error('Escribe la cantidad');
+          const stock = f.type === 'set' ? q : f.type === 'in' ? p.stock + q : p.stock - q;
           await api('products/' + p.id, { method: 'PUT', body: { stock } });
-          if (f.type === 'in' && f.expense && p.cost > 0) await api('expenses', { method: 'POST', body: { date: today(), category: 'Materiales', description: `Compra: ${q} ${p.unit || ''} de ${p.name}`, amount: q * p.cost } });
+          if (f.type === 'out' && f.expense && p.cost > 0) await api('expenses', { method: 'POST', body: { date: today(), category: 'Materiales', description: `Uso/pérdida: ${q} ${p.unit || ''} de ${p.name}`, amount: q * p.cost } });
           invalidate('products'); toast(`Existencia: ${stock}`); refresh();
         },
       }],
@@ -1374,6 +1447,7 @@
   };
 
   function expenseEditor(e) {
+    if (e.petty_id) { toast('Este gasto es de la caja chica: se cambia allá'); location.hash = '#/caja'; return; }
     const buttons = [];
     if (e.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
       if (!(await confirmBox('¿Eliminar este gasto?'))) return false;
@@ -1585,7 +1659,7 @@
               <div class="end num"><b>${money(v)}</b><span class="small muted">${Math.round((v / (total || 1)) * 100)}%</span></div></div>`).join('') : '<div class="empty">Sin gastos en este período.</div>'}</div></div>
         <div class="card"><div class="card-head"><h2>${expCat ? esc(expCat) : 'Lista de gastos'}</h2></div>
           <div class="list">${list.length ? list.map((e) => `
-            <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">No hay gastos registrados. Toca "Registrar gasto" para agregar el primero.</div>'}</div></div>
+            <div class="item" data-exp="${e.id}"><div class="main"><div class="title">${esc(e.description)}</div><div class="sub">${e.petty_id ? '<span class="badge neutral">Caja chica</span> ' : ''}${esc(e.category || 'Sin categoría')} · ${dateFmt(e.date)}</div></div><div class="end num"><b>${money(e.amount)}</b></div></div>`).join('') : '<div class="empty">No hay gastos registrados. Toca "Registrar gasto" para agregar el primero.</div>'}</div></div>
       </div>`;
     bindRange(main, (k) => { expPeriod = k; refresh(); }, (a, b) => { expPeriod = 'rango'; expFrom = a; expTo = b; refresh(); });
     $('[data-share]', main).onclick = () => shareWhatsApp(
@@ -1821,7 +1895,8 @@
     { id: 'facturas', t: 'Facturas y cotizaciones', roles: 'staff', b: `
       <ul><li><b>Nueva factura:</b> desde Inicio o Facturas. Elige el cliente (o toca <b>Nuevo cliente</b>), agrega servicios, materiales o una línea libre, descuento e ITBIS si aplica.</li>
       <li><b>Estados:</b> Pendiente, Cobrada o Anulada. Al anular, los materiales vuelven al inventario.</li>
-      <li><b>Cotización:</b> igual que la factura. Con <b>Convertir en factura</b> se pasa a factura sin volver a escribir.</li>
+      <li><b>Materiales que se gastan:</b> en la parte de abajo de la factura o cotización agrega los tornillos, cables y demás que vas a usar. <b>El cliente no los ve</b>: salen del inventario y cuentan como costo. Con <b>Sumar a la mano de obra</b> su costo se agrega al precio de la mano de obra, y abajo ves el <b>costo total</b> y la <b>ganancia estimada</b> del trabajo.</li>
+      <li><b>Cotización (presupuesto):</b> igual que la factura. Con <b>Convertir en factura</b> se pasa a factura sin volver a escribir.</li>
       <li><b>PDF:</b> botón PDF para descargarla con el logo de la empresa.</li></ul>` },
     { id: 'whatsapp', t: 'Enviar facturas por WhatsApp', roles: 'all', b: `
       <p>En cualquier factura o cotización toca <b>WhatsApp</b> y elige cómo enviarla:</p>
@@ -1839,8 +1914,12 @@
       <ul><li>Crea cada servicio con su precio y su costo. Puedes ponerle un <b>precio de oferta</b> con fecha de vencimiento.</li>
       <li><b>Enviar ofertas:</b> elige el cliente y los servicios en oferta y se arma el mensaje de WhatsApp.</li></ul>` },
     { id: 'inventario', t: 'Inventario', roles: 'staff', b: `
-      <ul><li>Registra cada material con costo, precio, existencia y mínimo. Cuando baja del mínimo sale en Inicio como "Inventario bajo".</li>
-      <li>Al facturar un material se descuenta solo de la existencia.</li>
+      <ul><li>Hay dos tipos de material: <b>de venta</b> (se le cobra al cliente, como una plancha de Sheetrock) y <b>gastable</b> (tornillos, cables, cinta… que van dentro de la mano de obra). Usa las pestañas para ver cada tipo.</li>
+      <li><b>Registrar compra:</b> cada vez que compres, pon la cantidad, el precio que pagaste, el suplidor y si se pagó con caja chica. La existencia sube sola y el costo se actualiza (promedio). Las compras salen en "Últimas compras".</li>
+      <li>Las compras <b>no son gasto</b>: el material se vuelve costo cuando se usa en una factura o se da de salida.</li>
+      <li>El botón <b>±</b> es para salidas fuera de una factura (pérdida, daño, uso interno), entradas sin compra o corregir la existencia después de contar.</li>
+      <li>Cuando un material baja del mínimo sale en Inicio como "Inventario bajo".</li>
+      <li>Al facturar un material (de venta o gastable) se descuenta solo de la existencia.</li>
       <li>Abajo verás <b>qué materiales dejan más ganancia</b> y puedes enviar la lista por WhatsApp.</li></ul>` },
     { id: 'mantenimientos', t: 'Mantenimientos y alertas', roles: 'staff', b: `
       <ul><li><b>Lo hice hoy:</b> registra el mantenimiento que hiciste hoy y la app crea la alerta para dentro de los meses que elijas (por ejemplo, 3 meses para un aire).</li>
@@ -1851,6 +1930,14 @@
       <ul><li><b>Ganancias:</b> cuánto se facturó, cuánto costó y cuánto se ganó por semana, mes, año o un rango Desde / Hasta. Muestra <b>lo que más ganancia deja</b>.</li>
       <li><b>Gastos:</b> registra combustible, sueldos, herramientas y demás. La <b>ganancia real</b> es la ganancia de los trabajos menos los gastos.</li>
       <li>Los dos resúmenes se pueden enviar por WhatsApp.</li></ul>` },
+    { id: 'caja', t: 'Caja chica', roles: 'staff', b: `
+      <ul><li><b>Fondo fijo:</b> el monto que debe tener la caja (el administrador lo cambia arriba, en "cambiar").</li>
+      <li><b>Depositar:</b> cuando pones dinero en la caja (transferencia o efectivo).</li>
+      <li><b>Registrar gasto:</b> fecha, monto, en qué se usó, tipo (combustible, transporte, comida, herramientas…) y, si fue para un trabajo, el trabajo.</li>
+      <li><b>Compra de material:</b> lo que compres con la caja chica sube al inventario.</li>
+      <li><b>Reponer:</b> cada mes la app te dice cuánto falta para completar el fondo. Toca <b>Reponer</b> y se registra el depósito.</li>
+      <li>Ves el saldo, lo depositado y lo gastado por semana, mes, año o Desde / Hasta, con el saldo después de cada movimiento. El resumen se envía por WhatsApp.</li>
+      <li>Los gastos de caja chica aparecen solos en <b>Gastos</b> y se restan de la ganancia real.</li></ul>` },
     { id: 'actividad', t: 'Actividad', roles: 'staff', b: `<p>Registro de todo lo que hace cada usuario: quién creó, cambió, cobró o envió algo y cuándo. Puedes filtrar por persona.</p>` },
     { id: 'ajustes', t: 'Ajustes', roles: 'all', b: `<p>Tema, instalar la app, cambiar tu clave y (solo el administrador) los datos de la empresa que salen en las facturas, el ITBIS y los mensajes de WhatsApp.</p>` },
   ];
@@ -1868,6 +1955,158 @@
       });
     }, 120);
   };
+
+  // ================= COMPRAS DE MATERIALES =================
+  async function purchaseEditor(p, opts = {}) {
+    let [products, jobsList] = await Promise.all([load('products', true), opts.paid_from === 'caja' ? api('jobs') : Promise.resolve(null)]);
+    const openJobs = (jobsList || []).filter((j) => j.status !== 'resuelto');
+    const opt = (x) => `<option value="${x.id}" ${p && x.id === p.id ? 'selected' : ''}>${esc(x.name)}${x.kind === 'gastable' ? ' (gastable)' : ''}</option>`;
+    modal({
+      title: 'Registrar compra de material',
+      body: `<div class="form">
+        <label class="field"><span>Material</span><div style="display:flex;gap:6px"><select name="product_id" style="flex:1"><option value="">Elige el material…</option>${products.map(opt).join('')}</select>
+          <button type="button" class="btn" data-new-prod>${icon('plus')}Nuevo</button></div></label>
+        <div class="row">${field('Cantidad comprada', 'qty', '', 'number', 'min="0" step="any" inputmode="decimal" required')}${field('Precio de compra por unidad (RD$)', 'unit_cost', p ? p.cost : '', 'number', 'min="0" step="0.01" inputmode="decimal"')}</div>
+        <div class="row">${field('Fecha', 'date', today(), 'date')}${field('Suplidor / ferretería (opcional)', 'supplier', '')}</div>
+        ${select('¿Con qué se pagó?', 'paid_from', [['caja', 'Caja chica'], ['otra', 'Otra cuenta (banco, efectivo de la empresa…)']], opts.paid_from || 'otra')}
+        <label class="field" data-jobwrap><span>Para el trabajo (opcional)</span><select name="job_id"><option value="">Ninguno</option></select></label>
+        <div class="sum" data-total></div>
+        <p class="small muted" style="margin:0">La compra <b>sube la existencia</b> y actualiza el costo (promedio). No se cuenta como gasto: se vuelve costo cuando el material se usa en una factura o trabajo.</p>
+      </div>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Guardar compra', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.product_id) throw new Error('Elige el material');
+        const r = await api('purchases', { method: 'POST', body: f });
+        invalidate('products'); toast(`Compra guardada. Costo por unidad ahora: ${money(r.cost)}`); refresh();
+      } }],
+      onOpen: async (d) => {
+        let list = products;
+        const drawTotal = () => { const f = formData(d); $('[data-total]', d).innerHTML = `<div class="grand"><span>Total de la compra</span><span class="num">${money((+f.qty || 0) * (+f.unit_cost || 0))}</span></div>`; };
+        const fillJobs = async () => {
+          const show = $('[name=paid_from]', d).value === 'caja';
+          $('[data-jobwrap]', d).classList.toggle('hidden', !show);
+          if (show && !jobsList) { const all = await api('jobs'); openJobs.push(...all.filter((j) => j.status !== 'resuelto')); jobsList = all; }
+          $('[name=job_id]', d).innerHTML = '<option value="">Ninguno</option>' + openJobs.map((j) => `<option value="${j.id}">${esc(j.title)}${j.client_name ? ' · ' + esc(j.client_name) : ''}</option>`).join('');
+        };
+        $('[name=product_id]', d).onchange = (e) => { const x = list.find((y) => y.id == e.target.value); if (x) $('[name=unit_cost]', d).value = x.cost || ''; drawTotal(); };
+        $$('[name=qty], [name=unit_cost]', d).forEach((i) => (i.oninput = drawTotal));
+        $('[name=paid_from]', d).onchange = fillJobs;
+        $('[data-new-prod]', d).onclick = () => productEditor(null, async (id) => {
+          list = await load('products', true);
+          $('[name=product_id]', d).innerHTML = '<option value="">Elige el material…</option>' + list.map((x) => `<option value="${x.id}" ${x.id == id ? 'selected' : ''}>${esc(x.name)}${x.kind === 'gastable' ? ' (gastable)' : ''}</option>`).join('');
+        });
+        drawTotal(); fillJobs();
+      },
+    });
+  }
+
+  // ================= CAJA CHICA =================
+  const PETTY_CATEGORIES = ['Combustible', 'Compra de materiales', 'Transporte', 'Comida', 'Herramientas', 'Peajes y parqueo', 'Mensajería', 'Reparaciones', 'Otros'];
+  let pettyPeriod = 'mes', pettyFrom = '', pettyTo = '', pettyCat = '';
+  function pettyRange() {
+    const t = new Date(today() + 'T12:00:00');
+    if (pettyPeriod === 'semana') { const d = new Date(t); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return [iso(d), today()]; }
+    if (pettyPeriod === 'mespasado') { const a = new Date(t.getFullYear(), t.getMonth() - 1, 1), b = new Date(t.getFullYear(), t.getMonth(), 0); return [iso(a), iso(b)]; }
+    if (pettyPeriod === 'anio') return [today().slice(0, 4) + '-01-01', today()];
+    if (pettyPeriod === 'todo') return ['2000-01-01', '2999-12-31'];
+    if (pettyPeriod === 'rango' && pettyFrom && pettyTo) return [pettyFrom, pettyTo];
+    return [today().slice(0, 8) + '01', today()];
+  }
+  PAGES.caja = async (main) => {
+    const [rows, s] = await Promise.all([api('petty'), api('settings')]);
+    const fund = +(s.petty_fund || 0);
+    const balance = rows.reduce((t, r) => t + (r.type === 'deposito' ? r.amount : -r.amount), 0);
+    const missing = Math.max(0, Math.round((fund - balance) * 100) / 100);
+    const [from, to] = pettyRange();
+    const inPeriod = rows.filter((r) => r.date >= from && r.date <= to);
+    const dep = inPeriod.filter((r) => r.type === 'deposito').reduce((t, r) => t + r.amount, 0);
+    const spent = inPeriod.filter((r) => r.type === 'gasto').reduce((t, r) => t + r.amount, 0);
+    const byCat = {};
+    inPeriod.filter((r) => r.type === 'gasto').forEach((r) => { byCat[r.category || 'Otros'] = (byCat[r.category || 'Otros'] || 0) + r.amount; });
+    const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const maxCat = Math.max(1, ...cats.map((c) => c[1]));
+    // saldo después de cada movimiento
+    let run = 0; const after = {};
+    rows.forEach((r) => { run += r.type === 'deposito' ? r.amount : -r.amount; after[r.id] = run; });
+    const list = inPeriod.filter((r) => !pettyCat || (r.type === 'gasto' && (r.category || 'Otros') === pettyCat)).slice().reverse();
+    const monthName = new Date().toLocaleDateString('es-DO', { month: 'long', year: 'numeric' });
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Caja chica</h1><div class="muted small">Fondo fijo de ${money(fund)}${isAdmin() ? ` · <a href="#" data-fund>cambiar</a>` : ''}</div></div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar resumen</button><button class="btn" data-dep>${icon('plus')}Depositar</button><button class="btn" data-buy>${icon('box')}Compra de material</button><button class="btn primary" data-gasto>${icon('minus')}Registrar gasto</button></div></div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Saldo en caja</div><div class="value ${balance < 0 ? '' : 'gold'}" style="${balance < 0 ? 'color:var(--red)' : ''}">${money(balance)}</div></div>
+        <div class="card kpi"><div class="label">Para completar el fondo</div><div class="value" style="color:${missing ? 'var(--red)' : 'var(--green)'}">${missing ? money(missing) : 'Completo'}</div>
+          ${missing ? `<button class="btn sm primary" data-refill style="margin-top:8px">${icon('check')}Reponer ${money(missing)}</button>` : ''}</div>
+        <div class="card kpi"><div class="label">Depositado en el período</div><div class="value">${money(dep)}</div></div>
+        <div class="card kpi"><div class="label">Gastado en el período</div><div class="value" style="color:var(--red)">− ${money(spent)}</div></div>
+      </div>
+      ${rangeBar(pettyPeriod, pettyPeriod === 'todo' ? '' : from, pettyPeriod === 'todo' ? '' : to, ['semana', 'mes', 'mespasado', 'anio', 'todo'])}
+      <div class="grid two">
+        <div class="card"><div class="card-head"><h2>Gastos por tipo</h2>${pettyCat ? '<button class="btn sm ghost" data-allcats>Ver todos</button>' : ''}</div>
+          <div class="list">${cats.length ? cats.map(([c, v]) => `
+            <div class="item" data-cat="${esc(c)}" style="${pettyCat && pettyCat !== c ? 'opacity:.45' : ''}"><div class="main"><div class="title">${esc(c)}</div>
+              <div style="height:6px;border-radius:4px;background:var(--surface-2);margin-top:6px"><div style="height:6px;border-radius:4px;width:${(v / maxCat) * 100}%;background:linear-gradient(90deg,var(--gold-2),var(--gold))"></div></div></div>
+              <div class="end num"><b>${money(v)}</b><span class="small muted">${Math.round((v / (spent || 1)) * 100)}%</span></div></div>`).join('') : '<div class="empty">Sin gastos en este período.</div>'}</div></div>
+        <div class="card"><div class="card-head"><h2>${pettyCat ? esc(pettyCat) : 'Movimientos'}</h2></div>
+          <div class="list">${list.length ? list.map((r) => `
+            <div class="item" data-pid="${r.id}"><div class="main"><div class="title">${esc(r.description || r.category)}</div>
+              <div class="sub">${dateFmt(r.date)} · ${esc(r.type === 'deposito' ? 'Depósito' : r.category || 'Otros')}${r.job_title ? ' · Trabajo: ' + esc(r.job_title) : ''}${r.created_by_name ? ' · ' + esc(r.created_by_name) : ''}</div></div>
+              <div class="end num"><b style="color:${r.type === 'deposito' ? 'var(--green)' : 'var(--red)'}">${r.type === 'deposito' ? '+' : '−'} ${money(r.amount)}</b><span class="small muted">Saldo ${money(after[r.id])}</span></div></div>`).join('')
+            : '<div class="empty">No hay movimientos en este período. Toca "Depositar" para poner dinero en la caja.</div>'}</div></div>
+      </div>
+      <p class="small muted">Cada mes, toca <b>Reponer</b> para completar el fondo. Los gastos de caja chica también aparecen en <a href="#/gastos">Gastos</a> y se restan de la ganancia real. Las compras de material suben el inventario.</p>`;
+    bindRange(main, (k) => { pettyPeriod = k; refresh(); }, (a, b) => { pettyPeriod = 'rango'; pettyFrom = a; pettyTo = b; refresh(); });
+    $('[data-dep]', main).onclick = () => pettyEditor({ type: 'deposito' });
+    $('[data-gasto]', main).onclick = () => pettyEditor({ type: 'gasto' });
+    $('[data-buy]', main).onclick = () => purchaseEditor(null, { paid_from: 'caja' });
+    const rf = $('[data-refill]', main);
+    if (rf) rf.onclick = () => pettyEditor({ type: 'deposito', amount: missing, description: `Reposición de caja chica (${monthName})` });
+    const fl = $('[data-fund]', main);
+    if (fl) fl.onclick = (e) => { e.preventDefault(); modal({
+      title: 'Fondo fijo de caja chica',
+      body: `<div class="form">${field('Monto que debe tener la caja al reponerla (RD$)', 'petty_fund', fund, 'number', 'min="0" step="0.01" inputmode="decimal"')}</div>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Guardar', primary: true, onClick: async (d) => { await api('settings', { method: 'PUT', body: formData(d) }); state.settings = await api('settings'); toast('Fondo guardado'); refresh(); } }],
+    }); };
+    $$('[data-cat]', main).forEach((el) => (el.onclick = () => { pettyCat = pettyCat === el.dataset.cat ? '' : el.dataset.cat; refresh(); }));
+    const ac = $('[data-allcats]', main); if (ac) ac.onclick = () => { pettyCat = ''; refresh(); };
+    $$('[data-pid]', main).forEach((el) => (el.onclick = () => {
+      const r = rows.find((x) => x.id === +el.dataset.pid);
+      if (r.purchase_id) return toast('Es una compra de material: se registró en Inventario (compras).');
+      pettyEditor(r);
+    }));
+    $('[data-share]', main).onclick = () => shareWhatsApp(
+      `*${state.settings.company_name || 'SEGEMAT'} · Caja chica*\n${pettyPeriod === 'todo' ? 'Todos los movimientos' : dateFmt(from) + ' al ' + dateFmt(to)}\n\n` +
+      `Depositado: ${money(dep)}\nGastado: ${money(spent)}\n` + (cats.length ? `\n*Gastos por tipo:*\n${cats.map(([c, v]) => `• ${c}: ${money(v)}`).join('\n')}\n` : '') +
+      `\n*Saldo en caja: ${money(balance)}*` + (missing ? `\nPara completar el fondo (${money(fund)}): ${money(missing)}` : ''));
+  };
+
+  async function pettyEditor(r) {
+    const isDep = r.type === 'deposito';
+    const jobsList = isDep ? [] : await api('jobs');
+    const buttons = [];
+    if (r.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox('¿Eliminar este movimiento de caja chica?'))) return false;
+      await api('petty/' + r.id, { method: 'DELETE' }); toast('Eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, { label: 'Guardar', primary: true, onClick: async (d) => {
+      const f = { ...formData(d), type: r.type };
+      if (r.id) await api('petty/' + r.id, { method: 'PUT', body: f }); else await api('petty', { method: 'POST', body: f });
+      toast(isDep ? 'Depósito guardado' : 'Gasto guardado'); refresh();
+    } });
+    const jobs = jobsList.filter((j) => j.status !== 'resuelto' || j.id === r.job_id);
+    modal({
+      title: r.id ? (isDep ? 'Editar depósito' : 'Editar gasto de caja chica') : (isDep ? 'Depositar en caja chica' : 'Gasto de caja chica'),
+      body: `<div class="form">
+        <div class="row">${field('Monto (RD$)', 'amount', r.amount ?? '', 'number', 'min="0" step="0.01" inputmode="decimal" required')}${field('Fecha', 'date', r.date || today(), 'date')}</div>
+        ${isDep ? field('Nota (opcional)', 'description', r.description, 'text', 'placeholder="Ej.: Transferencia de reposición"') : `
+          ${field('¿En qué se usó?', 'description', r.description, 'text', 'required placeholder="Ej.: Gasolina para ir donde el cliente"')}
+          ${select('Tipo de gasto', 'category', PETTY_CATEGORIES.filter((c) => c !== 'Compra de materiales').map((c) => [c, c]), r.category || 'Combustible')}
+          ${select('Trabajo (opcional)', 'job_id', [['', 'Ninguno'], ...jobs.map((j) => [j.id, j.title + (j.client_name ? ' · ' + j.client_name : '')])], r.job_id)}
+          <p class="small muted" style="margin:0">¿Compraste materiales? Usa <b>Compra de material</b> para que suban al inventario.</p>`}
+      </div>`,
+      buttons,
+    });
+  }
 
   // ================= AJUSTES =================
   PAGES.ajustes = async (main) => {

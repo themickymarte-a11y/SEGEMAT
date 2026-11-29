@@ -22,6 +22,7 @@
   const dateFmt = (d) => d ? new Date(d + 'T12:00:00').toLocaleDateString('es-DO', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
 
   async function build(inv, s) {
+    inv = { ...inv, items: (inv.items || []).filter((i) => i.item_type !== 'interno') };
     await loadScript(JSPDF);
     await loadScript(AUTOTABLE);
     const { jsPDF } = window.jspdf;
@@ -107,6 +108,7 @@
 
   // Imagen de la factura (PNG) para que se vea directo en el chat de WhatsApp
   async function buildImage(inv, s) {
+    inv = { ...inv, items: (inv.items || []).filter((i) => i.item_type !== 'interno') };
     const W = 1080, P = 56, scale = 1;
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d');

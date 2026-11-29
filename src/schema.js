@@ -158,6 +158,37 @@ CREATE TABLE IF NOT EXISTS login_fails (
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS login_fails_key ON login_fails(key, at);
+
+CREATE TABLE IF NOT EXISTS purchases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  product_name TEXT,
+  qty REAL NOT NULL,
+  unit_cost REAL NOT NULL DEFAULT 0,
+  total REAL NOT NULL DEFAULT 0,
+  supplier TEXT,
+  paid_from TEXT NOT NULL DEFAULT 'otra',
+  petty_id INTEGER,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS petty_cash (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  type TEXT NOT NULL,
+  amount REAL NOT NULL,
+  category TEXT,
+  description TEXT,
+  job_id INTEGER,
+  expense_id INTEGER,
+  purchase_id INTEGER,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS petty_date ON petty_cash(date);
 `;
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)
@@ -167,6 +198,8 @@ export const UPGRADES = [
   'ALTER TABLE users ADD COLUMN address TEXT',
   'ALTER TABLE invoices ADD COLUMN job_id INTEGER',
   'ALTER TABLE jobs ADD COLUMN segment TEXT',
+  "ALTER TABLE products ADD COLUMN kind TEXT NOT NULL DEFAULT 'venta'",
+  'ALTER TABLE expenses ADD COLUMN petty_id INTEGER',
   'ALTER TABLE users ADD COLUMN segment TEXT',
   // El antiguo rol "empleado" pasa a ser "gerente" (veía todos los módulos)
   "UPDATE users SET role = 'gerente' WHERE role = 'empleado'",
