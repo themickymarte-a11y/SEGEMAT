@@ -454,6 +454,7 @@
     main.innerHTML = `
       <div class="page-head"><div><h1>${hello}, ${esc(state.user.name.split(' ')[0])}</h1><div class="muted small">${new Date().toLocaleDateString('es-DO', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
         <div class="actions"><button class="btn primary" data-new-inv>${icon('plus')}Nueva factura</button><button class="btn" data-new-quote>${icon('tag')}Cotización</button></div></div>
+      ${pushNudge()}
       ${isAdmin() && d.pendingUsers ? `<a class="card pad notice" href="#/usuarios">${icon('shield')}<div><b>${d.pendingUsers} ${d.pendingUsers === 1 ? 'persona pidió' : 'personas pidieron'} acceso a la app.</b><div class="small muted">Toca aquí para revisar sus datos y asignarles un rol.</div></div></a>` : ''}
       <div class="grid kpis">
         <div class="card kpi"><div class="label">Facturado este mes</div><div class="value">${money(d.month.billed)}</div></div>
@@ -1812,6 +1813,7 @@
     main.innerHTML = `
       <div class="page-head"><div><h1>${staff ? 'Trabajos asignados' : 'Mis trabajos'}</h1><div class="muted small">${staff ? 'Crea un trabajo, asígnalo a un técnico y sigue su estado' : 'Los trabajos que te asignaron. Cambia el estado a medida que avanzas.'}</div></div>
         ${staff ? `<div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo trabajo</button></div>` : ''}</div>
+      ${staff ? '' : pushNudge()}
       <div class="toolbar">
         <div class="tabs">${tabs.map(([k, t]) => `<button data-jt="${k}" class="${jobTab === k ? 'active' : ''}">${t} (${count(k)})</button>`).join('')}</div>
         ${staff ? `<select data-tech style="max-width:220px"><option value="">Todos los técnicos</option>${techs.map((t) => `<option value="${t.id}" ${jobTech == t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : ''}
@@ -2047,6 +2049,19 @@
       <li><b>Reponer:</b> cada mes la app te dice cuánto falta para completar el fondo. Toca <b>Reponer</b> y se registra el depósito.</li>
       <li>Ves el saldo, lo depositado y lo gastado por semana, mes, año o Desde / Hasta, con el saldo después de cada movimiento. El resumen se envía por WhatsApp.</li>
       <li>Los gastos de caja chica aparecen solos en <b>Gastos</b> y se restan de la ganancia real.</li></ul>` },
+    { id: 'notificaciones', ic: 'bell', c: '#f08c00', sub: 'Avisos al celular o la computadora', t: 'Notificaciones', roles: 'all', b: `
+      <p>La app te avisa al momento, aunque esté cerrada, con un mensaje en la pantalla del celular o de la computadora.</p>
+      <ol><li>Ve a <b>Ajustes</b> → <b>Notificaciones</b>.</li>
+      <li>Toca <b>Activar notificaciones en este equipo</b> y luego <b>Permitir</b>.</li>
+      <li>Toca <b>Probar</b>: te debe llegar un aviso de prueba.</li>
+      <li>Abajo prende o apaga cada tipo de aviso con su interruptor.</li></ol>
+      <ul><li><b>Facturas:</b> cuando se crea una factura o una cotización y cuando una factura se marca cobrada.</li>
+      <li><b>Trabajos:</b> al técnico le llega cuando le asignan un trabajo. Al administrador y al gerente, cuando un trabajo cambia de estado.</li>
+      <li><b>Mantenimiento:</b> cada mañana a las 8:00 te dice a cuántos clientes les toca mantenimiento.</li>
+      <li><b>Inventario:</b> cuando un material baja de su mínimo.</li>
+      <li><b>Caja chica</b> y <b>compras de materiales</b>: cada depósito, gasto o compra.</li>
+      <li><b>Usuarios:</b> al administrador le avisa cuando alguien pide acceso a la app.</li></ul>
+      <p><b>En iPhone:</b> primero instala la app (Safari → Compartir → Agregar a pantalla de inicio), ábrela desde el ícono y actívalas ahí. Se activan una vez en cada equipo que uses. No te llegan avisos de lo que haces tú mismo.</p>` },
     { id: 'actividad', ic: 'log', c: '#5c7cfa', sub: 'Quién hizo qué y cuándo', t: 'Actividad', roles: 'staff', b: `<p>Registro de todo lo que hace cada usuario: quién creó, cambió, cobró o envió algo y cuándo. Puedes filtrar por persona.</p>` },
     { id: 'ajustes', ic: 'gear', c: '#868e96', sub: 'Tema, clave, mis datos y datos de la empresa', t: 'Ajustes', roles: 'all', b: `<p>Tema, instalar la app, cambiar tu clave y (solo el administrador) los datos de la empresa que salen en las facturas, el ITBIS y los mensajes de WhatsApp.</p>` },
   ];
@@ -2244,6 +2259,65 @@
   }
 
   // ================= AJUSTES =================
+  // ================= NOTIFICACIONES =================
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const keyBytes = (b64) => { const t = b64.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
+  const deviceName = () => { const ua = navigator.userAgent; return (isIOS() ? 'iPhone/iPad' : /android/i.test(ua) ? 'Android' : /windows/i.test(ua) ? 'Windows' : /mac/i.test(ua) ? 'Mac' : 'Equipo') + (isInstalled() ? ' (app)' : ' (navegador)'); };
+  async function currentSub() {
+    if (!pushSupported()) return null;
+    const reg = await navigator.serviceWorker.getRegistration(); return reg ? reg.pushManager.getSubscription() : null;
+  }
+  async function enablePush() {
+    if (!pushSupported()) {
+      if (isIOS() && !isInstalled()) throw new Error('En iPhone primero instala la app (Compartir → Agregar a pantalla de inicio) y ábrela desde el ícono. Luego activa las notificaciones ahí.');
+      throw new Error('Este navegador no permite notificaciones. Usa Chrome, Edge o Safari actualizados.');
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('No diste permiso. Para activarlas, permite las notificaciones de este sitio en la configuración del navegador.');
+    const info = await api('push');
+    const reg = await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(info.publicKey) });
+    await api('push/subscribe', { method: 'POST', body: { ...sub.toJSON(), device: deviceName() } });
+  }
+  async function disablePush() {
+    const sub = await currentSub();
+    if (sub) { await api('push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}); await sub.unsubscribe(); }
+  }
+  // Aviso en Inicio / Mis trabajos para que cada quien las active
+  const pushNudge = () => (pushSupported() && Notification.permission === 'default') || (isIOS() && !isInstalled() && !pushSupported())
+    ? `<a class="card pad notice" href="#/ajustes" data-push-nudge>${icon('bell')}<div><b>Activa las notificaciones</b><div class="small muted">Te avisamos al momento de facturas, cobros, trabajos asignados y más. Toca aquí.</div></div></a>` : '';
+  async function pushCard(box) {
+    let info; try { info = await api('push'); } catch (e) { box.innerHTML = ''; return; }
+    const sub = await currentSub().catch(() => null);
+    const on = !!sub && Notification.permission === 'granted';
+    const blocked = pushSupported() && Notification.permission === 'denied';
+    box.innerHTML = `<h2 style="margin-bottom:4px;display:flex;gap:8px;align-items:center">${icon('bell')}Notificaciones</h2>
+      <p class="small muted" style="margin:0 0 12px">Te llega un aviso al celular o la computadora aunque la app esté cerrada.</p>
+      <div class="form">
+        ${on ? `<p class="small" style="margin:0;color:var(--green)">✓ Activadas en este equipo${info.devices > 1 ? ` (y en ${info.devices - 1} equipo${info.devices > 2 ? 's' : ''} más)` : ''}.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn" data-push-test>${icon('bell')}Probar</button><button type="button" class="btn ghost" data-push-off>Desactivar en este equipo</button></div>`
+        : blocked ? `<p class="small" style="margin:0;color:var(--red)">Las notificaciones están bloqueadas para este sitio. Ábrelas en el candado de la barra de direcciones (o en Ajustes del celular → Notificaciones) y permítelas.</p>`
+        : `<button type="button" class="btn primary" data-push-on>${icon('bell')}Activar notificaciones en este equipo</button>
+          ${isIOS() && !isInstalled() ? '<p class="small muted" style="margin:0">En iPhone: primero instala la app (Compartir → Agregar a pantalla de inicio), ábrela desde el ícono y activa aquí.</p>' : ''}`}
+        <div><div class="small" style="font-weight:650;margin-bottom:6px">¿Qué avisos quieres recibir?</div>
+          <div class="push-list">${info.events.map((e) => `<label class="switch-row"><span>${esc(e.label)}</span><input type="checkbox" class="switch" data-ev="${e.key}" ${e.on ? 'checked' : ''}></label>`).join('')}</div>
+          <p class="small muted" style="margin:6px 0 0">Esto vale para todos tus equipos. No te llegan avisos de lo que haces tú mismo.</p></div>
+      </div>`;
+    const reload = () => pushCard(box);
+    const onBtn = $('[data-push-on]', box); if (onBtn) onBtn.onclick = guard(async () => { await enablePush(); toast('¡Notificaciones activadas!'); reload(); });
+    const off = $('[data-push-off]', box); if (off) off.onclick = guard(async () => { await disablePush(); toast('Notificaciones desactivadas en este equipo'); reload(); });
+    const test = $('[data-push-test]', box); if (test) test.onclick = guard(async () => {
+      const r = await api('push/test', { method: 'POST', body: {} });
+      toast(r.sent ? 'Aviso de prueba enviado. Debe llegarte en unos segundos.' : 'No se pudo enviar. Desactiva y vuelve a activar.', !r.sent);
+    });
+    $$('[data-ev]', box).forEach((c) => (c.onchange = guard(async () => {
+      const prefs = {}; $$('[data-ev]', box).forEach((x) => (prefs[x.dataset.ev] = x.checked));
+      await api('push/prefs', { method: 'PUT', body: prefs }); toast(c.checked ? 'Aviso prendido' : 'Aviso apagado');
+    })));
+  }
+
   PAGES.ajustes = async (main) => {
     const s = await api('settings');
     const admin = isAdmin();
@@ -2256,6 +2330,7 @@
             <p class="small muted" style="margin:0">"Automático" usa el modo del celular o la computadora.</p>
             ${isInstalled() ? '<p class="small" style="margin:0;color:var(--green)">✓ Ya estás usando la app instalada.</p>' : `<button class="btn" data-install-any>${icon('download')}Instalar la app en este equipo</button>`}
           </div></div>
+        <div class="card pad" id="notificaciones" data-push-card><p class="muted small">Cargando notificaciones…</p></div>
         <div class="card pad"><h2 style="margin-bottom:12px">Cambiar mi clave</h2>
           <form class="form" data-pass>${field('Clave actual', 'current', '', 'password', 'autocomplete="current-password" required')}${field('Clave nueva (mínimo 6)', 'password', '', 'password', 'autocomplete="new-password" minlength="6" required')}${field('Repite la clave nueva', 'password2', '', 'password', 'autocomplete="new-password" minlength="6" required')}
           <button class="btn primary">Cambiar clave</button>
@@ -2280,6 +2355,7 @@
     if (!admin) $$('[data-company] input, [data-company] textarea', main).forEach((i) => (i.disabled = true));
     $$('[data-set-theme]', main).forEach((b) => (b.onclick = () => { setTheme(b.dataset.setTheme); $$('[data-set-theme]').forEach((x) => x.classList.toggle('active', x === b)); }));
     const ia = $('[data-install-any]', main); if (ia) ia.onclick = installApp;
+    pushCard($('[data-push-card]', main));
     $('[data-pass]', main).onsubmit = guard(async (e) => {
       e.preventDefault(); const f = formData(e.target);
       if (f.password !== f.password2) throw new Error('Las dos claves nuevas no son iguales');

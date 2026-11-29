@@ -331,3 +331,13 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .install-auth { color: #cfccc3; border: 1px solid #3a3833; }
 .topbar-install { margin-left: auto; }
 .topbar-install + [data-theme-quick] { margin-left: 0; }
+
+/* Notificaciones */
+.push-list { display: grid; gap: 2px; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; font-size: .92rem; }
+.switch-row:last-child { border-bottom: 0; }
+.switch { appearance: none; -webkit-appearance: none; flex: none; width: 44px; height: 26px; min-height: 0; border-radius: 99px; background: var(--line); position: relative; cursor: pointer; transition: background .15s; border: 0; padding: 0; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .15s; }
+.switch:checked { background: var(--green); }
+.switch:checked::after { transform: translateX(18px); }
+.card h2 > svg { width: 22px; height: 22px; flex: none; color: var(--accent); }

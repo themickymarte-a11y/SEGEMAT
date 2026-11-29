@@ -189,10 +189,29 @@ CREATE TABLE IF NOT EXISTS petty_cash (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS petty_date ON petty_cash(date);
+
+-- Claves internas (las de notificaciones se crean solas aquí, nunca en el repositorio)
+CREATE TABLE IF NOT EXISTS secrets (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Equipos donde cada persona activó las notificaciones
+CREATE TABLE IF NOT EXISTS push_subs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  device TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);
 `;
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)
 export const UPGRADES = [
+  'ALTER TABLE users ADD COLUMN notify_prefs TEXT',
   'ALTER TABLE users ADD COLUMN cedula TEXT',
   'ALTER TABLE users ADD COLUMN email TEXT',
   'ALTER TABLE users ADD COLUMN address TEXT',

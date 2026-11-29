@@ -2,6 +2,7 @@
 // Las páginas (carpeta /public) se sirven como assets estáticos; aquí solo vive /api/*.
 
 import { SCHEMA, UPGRADES } from './schema.js';
+import { PUSH_EVENTS, getVapid, sendPush, notify, wants } from './push.js';
 
 const SESSION_DAYS = 30;
 const ROLES = ['admin', 'gerente', 'tecnico', 'pendiente'];
@@ -67,6 +68,22 @@ const num = (v, def = 0) => {
 const str = (v, max = 2000) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
 const round2 = (n) => Math.round(n * 100) / 100;
 const today = () => new Date().toISOString().slice(0, 10);
+const rd = (n) => 'RD$ ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Aviso cuando un material baja del mínimo por lo que se acaba de gastar
+async function checkLowStock(env, items, user) {
+  const ids = [...new Set(items.filter((i) => (i.item_type === 'producto' || i.item_type === 'interno') && i.ref_id).map((i) => i.ref_id))];
+  if (!ids.length) return;
+  const used = {}; items.forEach((i) => { if (i.ref_id) used[i.ref_id] = (used[i.ref_id] || 0) + num(i.qty); });
+  const { results } = await env.DB.prepare(`SELECT id, name, stock, min_stock, unit FROM products WHERE id IN (${ids.map(() => '?').join(',')}) AND min_stock > 0 AND stock <= min_stock`).bind(...ids).all();
+  const crossed = results.filter((p) => p.stock + (used[p.id] || 0) > p.min_stock);
+  if (!crossed.length) return;
+  notify(env, 'inventario_bajo', {
+    title: crossed.length === 1 ? `Se está agotando: ${crossed[0].name}` : `${crossed.length} materiales se están agotando`,
+    body: crossed.map((p) => `${p.name}: quedan ${p.stock} ${p.unit || ''}`.trim()).join(' · '), url: '/#/inventario', tag: 'inventario',
+  });
+}
+const invUrl = (id) => `/#/facturas/${id}`;
 
 function getCookie(req, name) {
   const c = req.headers.get('cookie') || '';
@@ -342,6 +359,15 @@ async function invoices(req, env, user, id, action) {
     if (kind === 'factura') stmts.push(...stockStatements(env, items, -1));
     await env.DB.batch(stmts);
     await logActivity(env, user, 'creó', kind === 'factura' ? 'factura' : 'cotización', res.id, `${number} · RD$ ${t.total}`);
+    {
+      const cl = body.client_id ? await env.DB.prepare('SELECT name FROM clients WHERE id = ?').bind(num(body.client_id)).first() : null;
+      const who = `${cl ? cl.name : 'Sin cliente'} · ${rd(t.total)} · por ${user.name}`;
+      if (kind === 'factura') {
+        notify(env, 'factura_nueva', { title: `Nueva factura ${number}`, body: who, url: invUrl(res.id), except: user.id, tag: 'fac-' + res.id });
+        if (status === 'cobrada') notify(env, 'factura_cobrada', { title: `Cobrada: ${number}`, body: who, url: invUrl(res.id), except: user.id, tag: 'cob-' + res.id });
+        await checkLowStock(env, items, user);
+      } else notify(env, 'cotizacion_nueva', { title: `Nueva cotización ${number}`, body: who, url: invUrl(res.id), except: user.id, tag: 'cot-' + res.id });
+    }
     return json({ id: res.id, number }, 201);
   }
 
@@ -361,6 +387,9 @@ async function invoices(req, env, user, id, action) {
     if (!before && after) stmts.push(...stockStatements(env, inv.items, -1));
     await env.DB.batch(stmts);
     await logActivity(env, user, 'cambió estado', label, id, `${inv.number}: ${inv.status} → ${status}`);
+    if (status === 'cobrada' && inv.status !== 'cobrada' && inv.kind === 'factura') {
+      notify(env, 'factura_cobrada', { title: `Cobrada: ${inv.number}`, body: `${inv.client_name || 'Sin cliente'} · ${rd(inv.total)} · por ${user.name}`, url: invUrl(id), except: user.id, tag: 'cob-' + id });
+    }
     return json({ ok: true });
   }
 
@@ -379,6 +408,8 @@ async function invoices(req, env, user, id, action) {
     stmts.push(...stockStatements(env, inv.items, -1));
     await env.DB.batch(stmts);
     await logActivity(env, user, 'convirtió', 'cotización', id, `${inv.number} → ${number}`);
+    notify(env, 'factura_nueva', { title: `Nueva factura ${number}`, body: `${inv.client_name || 'Sin cliente'} · ${rd(inv.total)} · de la cotización ${inv.number}`, url: invUrl(res.id), except: user.id, tag: 'fac-' + res.id });
+    await checkLowStock(env, inv.items, user);
     return json({ id: res.id, number }, 201);
   }
 
@@ -458,6 +489,7 @@ async function jobs(req, env, user, id) {
       assigned, body.priority === 'urgente' ? 'urgente' : 'normal', str(body.scheduled_date), user.id, str(body.segment, 60)).first();
     const j = await getJob(res.id);
     await logActivity(env, user, 'creó', 'trabajo', res.id, `${j.title}${j.assigned_name ? ' → ' + j.assigned_name : ''}`);
+    if (j.assigned_to) notify(env, 'trabajo_asignado', { title: `${j.priority === 'urgente' ? '🔴 URGENTE · ' : ''}Te asignaron un trabajo`, body: `${j.title}${j.client_name ? ' · ' + j.client_name : ''}${j.address || j.client_address ? ' · ' + (j.address || j.client_address) : ''}`, url: `/#/trabajos/${j.id}`, users: [j.assigned_to], except: user.id, tag: 'job-' + j.id });
     return json({ id: res.id }, 201);
   }
   const before = id ? await getJob(id) : null;
@@ -490,6 +522,10 @@ async function jobs(req, env, user, id) {
     const after = await getJob(id);
     const detail = [statusChange, before.assigned_to !== after.assigned_to ? `asignado a ${after.assigned_name || 'nadie'}` : ''].filter(Boolean).join(', ');
     await logActivity(env, user, statusChange ? 'cambió estado' : 'editó', 'trabajo', id, `${after.title}${detail ? ' (' + detail + ')' : ''}`);
+    if (after.assigned_to && before.assigned_to !== after.assigned_to) {
+      notify(env, 'trabajo_asignado', { title: `${after.priority === 'urgente' ? '🔴 URGENTE · ' : ''}Te asignaron un trabajo`, body: `${after.title}${after.client_name ? ' · ' + after.client_name : ''}`, url: `/#/trabajos/${id}`, users: [after.assigned_to], except: user.id, tag: 'job-' + id });
+    }
+    if (statusChange) notify(env, 'trabajo_estado', { title: `Trabajo ${JOB_STATUS_NAMES[after.status].toLowerCase()}: ${after.title}`, body: `${statusChange} · por ${user.name}${after.client_name ? ' · ' + after.client_name : ''}`, url: `/#/trabajos/${id}`, except: user.id, tag: 'job-' + id });
     return json({ ok: true });
   }
   if (req.method === 'DELETE') {
@@ -531,6 +567,7 @@ async function purchases(req, env, user) {
   }
   await env.DB.batch(stmts);
   await logActivity(env, user, 'compró', 'material', prod.id, `${qty} ${prod.unit || ''} de ${prod.name} · RD$ ${total}${fromPetty ? ' (caja chica)' : ''}`);
+  notify(env, 'compra_material', { title: `Compra de material: ${prod.name}`, body: `${qty} ${prod.unit || ''} · ${rd(total)}${fromPetty ? ' (de caja chica)' : ''} · por ${user.name}`.replace(/\s+/g, ' '), url: '/#/inventario', except: user.id });
   return json({ id: res.id, cost: newCost }, 201);
 }
 
@@ -561,6 +598,7 @@ async function pettyCash(req, env, user, id) {
       await env.DB.prepare('UPDATE petty_cash SET expense_id = ? WHERE id = ?').bind(ex.id, res.id).run();
     }
     await logActivity(env, user, d.type === 'deposito' ? 'depositó en' : 'registró gasto de', 'caja chica', res.id, `${d.description} · RD$ ${d.amount}`);
+    notify(env, 'caja_chica', { title: d.type === 'deposito' ? `Depósito a caja chica: ${rd(d.amount)}` : `Gasto de caja chica: ${rd(d.amount)}`, body: `${d.category} · ${d.description} · por ${user.name}`, url: '/#/caja', except: user.id });
     return json({ id: res.id }, 201);
   }
   const before = id ? await env.DB.prepare('SELECT * FROM petty_cash WHERE id = ?').bind(id).first() : null;
@@ -811,6 +849,7 @@ async function api(req, env) {
     ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), str(body.segment, 60), await hashPassword(String(body.password))).first();
     const nu = { id: res.id, name: str(body.name) };
     await logActivity(env, nu, 'solicitó acceso', 'usuario', res.id, `${username} · espera que le asignen un rol`);
+    notify(env, 'solicitud_acceso', { title: 'Alguien pide acceso a la app', body: `${str(body.name)} (@${username})${body.segment ? ' · ' + str(body.segment, 60) : ''}. Asígnale un rol en Usuarios.`, url: '/#/usuarios', roles: ['admin'], tag: 'solicitud' });
     const token = await createSession(env, res.id);
     return json({ ok: true }, 201, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
@@ -871,7 +910,7 @@ async function api(req, env) {
   if (user.role === 'pendiente' && resource === 'settings' && req.method !== 'GET') return err('Sin permiso', 403);
   // Técnico: solo sus trabajos asignados y facturar/cobrar esos trabajos (sin ganancias ni costos)
   if (user.role === 'tecnico') {
-    const allowed = ['me', 'logout', 'settings', 'jobs', 'invoices', 'whatsapp-log', 'services', 'products'];
+    const allowed = ['me', 'logout', 'settings', 'jobs', 'invoices', 'whatsapp-log', 'services', 'products', 'push'];
     if (!allowed.includes(resource)) return err('Tu rol de técnico solo tiene acceso a tus trabajos asignados', 403);
     if (['settings', 'services', 'products'].includes(resource) && req.method !== 'GET') return err('Sin permiso', 403);
     if (resource === 'invoices' && req.method === 'DELETE') return err('Sin permiso', 403);
@@ -884,6 +923,7 @@ async function api(req, env) {
   }
 
   switch (resource) {
+    case 'push': return pushApi(req, env, user, id);
     case 'logout': {
       await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(getCookie(req, 'sid')).run();
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) });
@@ -994,12 +1034,79 @@ async function api(req, env) {
   }
 }
 
+// Servicios de notificación permitidos (Chrome/Android, Firefox, Edge/Windows, Apple)
+const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com|push\.apple\.com)$/;
+async function pushApi(req, env, user, action) {
+  if (req.method === 'GET') {
+    const vapid = await getVapid(env);
+    const row = await env.DB.prepare('SELECT notify_prefs FROM users WHERE id = ?').bind(user.id).first();
+    const u = { ...user, notify_prefs: row?.notify_prefs };
+    const subs = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').bind(user.id).first();
+    const events = Object.entries(PUSH_EVENTS).filter(([, e]) => e.roles.includes(user.role)).map(([key, e]) => ({ key, label: e.label, on: wants(u, key) }));
+    return json({ publicKey: vapid.pub, events, devices: subs.n });
+  }
+  const body = await req.json();
+  if (req.method === 'POST' && action === 'subscribe') {
+    let host;
+    try { const eu = new URL(String(body.endpoint)); if (eu.protocol !== 'https:') throw 0; host = eu.hostname; } catch (e) { return err('Suscripción inválida'); }
+    if (!PUSH_HOSTS.test(host)) return err('Servicio de notificaciones no reconocido');
+    const p256dh = str(body.keys?.p256dh, 200), auth = str(body.keys?.auth, 100);
+    if (!p256dh || !auth) return err('Suscripción inválida');
+    const mine = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').bind(user.id).first();
+    if (mine.n >= 10) await env.DB.prepare('DELETE FROM push_subs WHERE id = (SELECT id FROM push_subs WHERE user_id = ? ORDER BY id LIMIT 1)').bind(user.id).run();
+    await env.DB.prepare(`INSERT INTO push_subs (user_id, endpoint, p256dh, auth, device) VALUES (?,?,?,?,?)
+      ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device`)
+      .bind(user.id, String(body.endpoint).slice(0, 1000), p256dh, auth, str(body.device, 120)).run();
+    await env.DB.prepare(`INSERT OR REPLACE INTO secrets (key, value) VALUES ('origin', ?)`).bind(new URL(req.url).origin).run();
+    return json({ ok: true });
+  }
+  if (req.method === 'POST' && action === 'unsubscribe') {
+    await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?').bind(String(body.endpoint || ''), user.id).run();
+    return json({ ok: true });
+  }
+  if (req.method === 'PUT' && action === 'prefs') {
+    const prefs = {};
+    for (const k of Object.keys(PUSH_EVENTS)) if (body[k] !== undefined) prefs[k] = !!body[k];
+    await env.DB.prepare('UPDATE users SET notify_prefs = ? WHERE id = ?').bind(JSON.stringify(prefs), user.id).run();
+    return json({ ok: true });
+  }
+  if (req.method === 'POST' && action === 'test') {
+    const { results } = await env.DB.prepare('SELECT * FROM push_subs WHERE user_id = ?').bind(user.id).all();
+    if (!results.length) return err('Primero activa las notificaciones en este equipo');
+    const st = await Promise.all(results.map((s) => sendPush(env, s, { title: '¡Las notificaciones funcionan! 🔔', body: 'Así te van a llegar los avisos de SEGEMAT.', url: '/#/ajustes', tag: 'prueba' }).catch(() => 0)));
+    return json({ sent: st.filter((x) => x >= 200 && x < 300).length, total: st.length });
+  }
+  return err('Método no permitido', 405);
+}
+
+// Cada mañana (8:00 a. m. en República Dominicana): clientes a los que les toca mantenimiento
+async function dailyNotices(env) {
+  await ensureSchema(env);
+  const days = num((await getSettings(env)).alert_days, 7);
+  const lim = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  const { results } = await env.DB.prepare(
+    `SELECT m.title, m.due_date, c.name AS client_name FROM maintenances m LEFT JOIN clients c ON c.id = m.client_id
+     WHERE m.status != 'hecho' AND m.due_date <= ? ORDER BY m.due_date LIMIT 50`).bind(lim).all();
+  if (!results.length) return;
+  const late = results.filter((m) => m.due_date < today()).length;
+  await notify(env, 'mantenimiento', {
+    title: `${results.length} ${results.length === 1 ? 'cliente necesita' : 'clientes necesitan'} mantenimiento`,
+    body: `${late ? late + ' vencido' + (late === 1 ? '' : 's') + '. ' : ''}${results.slice(0, 4).map((m) => m.client_name || m.title).join(', ')}${results.length > 4 ? '…' : ''}`,
+    url: '/#/mantenimientos', tag: 'mantenimiento',
+  });
+}
+
 export default {
-  async fetch(req, env) {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(dailyNotices(env).catch((e) => console.error('cron', e)));
+  },
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/api/')) {
       try {
         await ensureSchema(env);
+        // Los avisos se mandan en segundo plano, sin hacer esperar a quien usa la app
+        if (ctx) { env = Object.create(env); env.bg = (p) => ctx.waitUntil(p); }
         return await api(req, env);
       } catch (e) {
         if (e instanceof HttpError) return err(e.message, e.status);

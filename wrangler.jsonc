@@ -13,5 +13,7 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "segemat-db" }
   ],
+  // Aviso diario de mantenimientos: 12:00 UTC = 8:00 a. m. en República Dominicana
+  "triggers": { "crons": ["0 12 * * *"] },
   "observability": { "enabled": true }
 }
