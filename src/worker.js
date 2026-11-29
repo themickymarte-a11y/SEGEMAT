@@ -688,6 +688,10 @@ async function api(req, env) {
     if (!str(body.phone)) return err('Escribe tu teléfono');
     if (!username || !/^[a-z0-9._-]{2,40}$/.test(username)) return err('El usuario debe tener solo letras, números, punto o guion (sin espacios)');
     if (!body.password || String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
+    const rip = 'reg:' + (req.headers.get('cf-connecting-ip') || 'local');
+    const recent = await env.DB.prepare(`SELECT COUNT(*) AS n FROM login_fails WHERE key = ? AND at > datetime('now', '-1 hour')`).bind(rip).first();
+    if (recent.n >= 5) return err('Ya se enviaron varias solicitudes desde esta conexión. Intenta más tarde.', 429);
+    await env.DB.prepare('INSERT INTO login_fails (key) VALUES (?)').bind(rip).run();
     const waiting = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente'`).first();
     if (waiting.n >= 30) return err('Hay muchas solicitudes esperando. Pide al administrador que revise las que ya llegaron.', 429);
     if (await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first()) return err('Ese usuario ya existe, elige otro');
@@ -715,11 +719,21 @@ async function api(req, env) {
   }
   if (resource === 'login' && req.method === 'POST') {
     const body = await req.json();
-    const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(String(body.username || '').trim().toLowerCase()).first();
+    const uname = String(body.username || '').trim().toLowerCase().slice(0, 60);
+    // Freno contra quien intente adivinar claves: 8 fallos por usuario o 25 por conexión en 15 minutos
+    const ip = req.headers.get('cf-connecting-ip') || 'local';
+    const fails = await env.DB.prepare(`SELECT COALESCE(SUM(key LIKE 'u:%'),0) AS byUser, COALESCE(SUM(key LIKE 'ip:%'),0) AS byIp FROM login_fails WHERE key IN (?, ?) AND at > datetime('now', '-15 minutes')`).bind('u:' + uname, 'ip:' + ip).first();
+    if (fails.byUser >= 8 || fails.byIp >= 25) return err('Demasiados intentos fallidos. Espera 15 minutos y vuelve a intentar.', 429);
+    const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
     if (!u || !u.active || !(await verifyPassword(String(body.password || ''), u.password_hash))) {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO login_fails (key) VALUES (?), (?)').bind('u:' + uname, 'ip:' + ip),
+        env.DB.prepare(`DELETE FROM login_fails WHERE at < datetime('now', '-1 day')`),
+      ]);
       await new Promise((r) => setTimeout(r, 400));
       return err('Usuario o clave incorrectos', 401);
     }
+    await env.DB.prepare('DELETE FROM login_fails WHERE key = ?').bind('u:' + uname).run();
     const token = await createSession(env, u.id);
     await logActivity(env, u, 'inició sesión', null, u.id, null);
     return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });

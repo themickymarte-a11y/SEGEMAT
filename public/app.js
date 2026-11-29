@@ -1799,7 +1799,8 @@
       <ul><li><b>Instalar en el celular:</b> abre la app en Chrome (Android) o Safari (iPhone), toca el menú y elige "Instalar aplicación" o "Agregar a pantalla de inicio". También está en <b>Ajustes → Instalar la app</b>.</li>
       <li><b>Modo claro u oscuro:</b> en Ajustes o con el botón de la luna/sol arriba.</li>
       <li><b>Menú:</b> en la computadora está a la izquierda; en el celular, abajo (toca <b>Más</b> para ver todo).</li>
-      <li><b>Cambiar tu clave:</b> Ajustes → Mi clave.</li></ul>` },
+      <li><b>Cambiar tu clave:</b> Ajustes → Mi clave.</li>
+      <li><b>Seguridad:</b> si alguien pone mal la clave 8 veces seguidas, ese usuario queda bloqueado 15 minutos. Si olvidaste la clave, pide al administrador que te mande <b>Enviar acceso</b>.</li></ul>` },
     { id: 'roles', t: 'Usuarios y roles', roles: 'all', b: `
       <ul><li><b>Administrador:</b> ve y hace todo: usuarios, roles, datos de la empresa y eliminar.</li>
       <li><b>Gerente:</b> ve todos los módulos (facturas, ganancias, gastos, inventario, trabajos…). No gestiona usuarios ni cambia los datos de la empresa.</li>

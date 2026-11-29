@@ -153,6 +153,11 @@ CREATE TABLE IF NOT EXISTS jobs (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS jobs_assigned ON jobs(assigned_to, status);
+CREATE TABLE IF NOT EXISTS login_fails (
+  key TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS login_fails_key ON login_fails(key, at);
 `;
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)
