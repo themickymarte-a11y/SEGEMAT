@@ -164,7 +164,7 @@
     el.innerHTML = `<div class="ios-arrow up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M8 7h9v9"/></svg></div>
       <div class="ios-box"><button type="button" class="ios-x" aria-label="Cerrar">${icon('x')}</button>
         <img src="/icons/icon-192.png" alt="" class="ios-logo"><b>Instalar SEGEMAT en 2 toques</b>
-        <div class="ios-step"><span class="ios-ic">${share}</span><span>Toca <b>Compartir</b> en la barra de Safari (arriba a la derecha o abajo en el centro)</span></div>
+        <div class="ios-step"><span class="ios-ic">${share}</span><span>Toca <b>Compartir</b> (el cuadrito con la flecha), junto a la dirección de la página. En Chrome no uses el menú de tres puntos.</span></div>
         <div class="ios-step"><span class="ios-ic">${addHome}</span><span>Toca <b>Agregar a pantalla de inicio</b> y luego <b>Agregar</b></span></div>
         <div class="small muted">Apple no permite que las páginas se instalen solas en iPhone; en Android y computadora se instala directo.</div></div>
       <div class="ios-arrow down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></div>`;
