@@ -1,6 +1,6 @@
 // Service worker: la app abre rápido y funciona aunque la señal sea mala.
 // Los datos (/api) siempre se piden en línea.
-const CACHE = 'segemat-v11';
+const CACHE = 'segemat-v12';
 const SHELL = ['/', '/app.css', '/app.js', '/pdf.js', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/logo-600.jpg', '/icons/favicon.png',
   '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css', '/vendor/jspdf.umd.min.js', '/vendor/jspdf.plugin.autotable.min.js'];

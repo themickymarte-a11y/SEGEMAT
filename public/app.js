@@ -111,6 +111,10 @@
     book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/>',
     image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
     locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/>',
+    rocket: '<path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2M9 15l-3-3a12 12 0 0 1 9-9h6v6a12 12 0 0 1-9 9z"/><circle cx="15" cy="9" r="1.5"/>',
+    bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   };
   const icon = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n] || ''}</svg>`;
 
@@ -1969,7 +1973,7 @@
 
   // ================= INSTRUCTIVO =================
   const GUIDE = [
-    { id: 'inicio', t: 'Primeros pasos', roles: 'all', b: `
+    { id: 'inicio', ic: 'rocket', c: '#0ca678', sub: 'Entrar, instalar la app y moverte por el menú', t: 'Primeros pasos', roles: 'all', b: `
       <p>Entra con tu <b>usuario</b>, tu <b>correo</b> o tu <b>celular</b>, y tu <b>clave</b>. La app funciona en el celular, la tableta y la computadora.</p>
       <ul><li><b>Instalar la app:</b> toca <b>Instalar la app</b> en la pantalla de entrada, en el menú, en el ícono de descarga de arriba (en el celular) o en Ajustes. Funciona en Android, iPhone y computadora. Si el equipo no la instala directo, te salen los pasos.</li>
       <li><b>Instalar en el celular a mano:</b> abre la app en Chrome (Android) o Safari (iPhone), toca el menú y elige "Instalar aplicación" o "Agregar a pantalla de inicio". También está en <b>Ajustes → Instalar la app</b>.</li>
@@ -1978,14 +1982,14 @@
       <li><b>Cambiar tu clave:</b> Ajustes → Cambiar mi clave (pones la actual y dos veces la nueva). En <b>Ajustes → Mis datos</b> cambias tu nombre, celular, correo y dirección.</li>
       <li><b>Administrador:</b> en <b>Usuarios</b> toca cualquier persona para cambiar su nombre, usuario, celular, cédula, correo, dirección, segmento, rol, ponerle una clave nueva o desactivarla.</li>
       <li><b>Seguridad:</b> si alguien pone mal la clave 8 veces seguidas, ese usuario queda bloqueado 15 minutos. Si olvidaste la clave, pide al administrador que te mande <b>Enviar acceso</b>.</li></ul>` },
-    { id: 'roles', t: 'Usuarios y roles', roles: 'all', b: `
+    { id: 'roles', ic: 'shield', c: '#7048e8', sub: 'Quién ve qué: administrador, gerente y técnico', t: 'Usuarios y roles', roles: 'all', b: `
       <ul><li><b>Administrador:</b> ve y hace todo: usuarios, roles, datos de la empresa y eliminar.</li>
       <li><b>Gerente:</b> ve todos los módulos (facturas, ganancias, gastos, inventario, trabajos…). No gestiona usuarios ni cambia los datos de la empresa.</li>
       <li><b>Técnico:</b> solo ve <b>sus trabajos asignados</b>. Desde cada trabajo puede generar la factura, enviarla por WhatsApp y marcarla cobrada. No ve ganancias, costos ni gastos.</li></ul>
       <p><b>Nuevo usuario:</b> la persona abre el enlace de registro, llena sus datos (nombre, cédula, teléfono, correo, dirección), crea su usuario y clave, y toca <b>Enviar solicitud</b>. Al administrador le aparece en <b>Usuarios → Solicitudes por aprobar</b> (y un aviso en Inicio). Ahí toca la solicitud, elige el rol y guarda.</p>
       <p><b>Personal de la empresa:</b> en <b>Usuarios → Nuevo usuario</b> escribe sus datos, su rol y su segmento, y toca <b>Crear y enviar acceso</b>: le llega por WhatsApp el enlace para entrar y crear su clave. En la lista, el botón verde <b>Enviar acceso</b> se lo vuelve a mandar cuando haga falta (también si olvidó la clave).</p>
       <p>También puedes compartir <b>Usuarios → Enviar enlace de registro</b> para que la persona llene sus datos ella misma.</p>` },
-    { id: 'trabajos', t: 'Trabajos asignados', roles: 'all', b: `
+    { id: 'trabajos', ic: 'briefcase', c: '#1c7ed6', sub: 'Asignar trabajos y cambiarlos de estado', t: 'Trabajos asignados', roles: 'all', b: `
       <p>Cada trabajo tiene <b>fecha y hora de creación</b>, su <b>antigüedad</b> (cuánto tiempo lleva abierto) y un estado:</p>
       <ul><li><span class="badge job-pendiente">Pendiente</span>: todavía no se ha empezado.</li>
       <li><span class="badge job-en_atencion">En atención</span>: el técnico lo está trabajando.</li>
@@ -1995,30 +1999,30 @@
       <p><b>Administrador o gerente:</b> toca <b>Nuevo trabajo</b>, escribe qué hay que hacer, elige el segmento (al elegirlo salen primero los técnicos de ese segmento), elige el cliente (o crea uno nuevo ahí mismo), elige el técnico y guarda. La app te ofrece avisarle al técnico por WhatsApp. Puedes filtrar por técnico y por estado.</p>
       <p><b>Técnico:</b> abre el trabajo y toca <b>En atención</b> cuando llegues y <b>Resuelto</b> al terminar. Escribe en las <b>Notas del técnico</b> lo que hiciste. Tienes botones para llamar o escribir al cliente y para abrir <b>Waze</b>.</p>
       <p><b>Facturar el trabajo:</b> dentro del trabajo toca <b>Generar factura</b>, agrega los servicios y materiales y crea la factura. Luego puedes enviarla por WhatsApp y marcarla <b>Cobrada</b> cuando te paguen.</p>` },
-    { id: 'facturas', t: 'Facturas y cotizaciones', roles: 'staff', b: `
+    { id: 'facturas', ic: 'invoice', c: '#e8590c', sub: 'Crear, cobrar y convertir cotizaciones', t: 'Facturas y cotizaciones', roles: 'staff', b: `
       <ul><li><b>Nueva factura:</b> desde Inicio o Facturas. Elige el cliente (o toca <b>Nuevo cliente</b>), agrega servicios, materiales o una línea libre, descuento e ITBIS si aplica.</li>
       <li><b>Estados:</b> Pendiente, Cobrada o Anulada. Al anular, los materiales vuelven al inventario.</li>
       <li><b>Materiales que se gastan:</b> en la parte de abajo de la factura o cotización agrega los tornillos, cables y demás que vas a usar. <b>El cliente no los ve</b>: salen del inventario y cuentan como costo. Con <b>Sumar a la mano de obra</b> su costo se agrega al precio de la mano de obra, y abajo ves el <b>costo total</b> y la <b>ganancia estimada</b> del trabajo.</li>
       <li><b>Cotización (presupuesto):</b> igual que la factura. Con <b>Convertir en factura</b> se pasa a factura sin volver a escribir.</li>
       <li><b>PDF:</b> botón PDF para descargarla con el logo de la empresa.</li></ul>` },
-    { id: 'whatsapp', t: 'Enviar facturas por WhatsApp', roles: 'all', b: `
+    { id: 'whatsapp', ic: 'wa', c: '#25a244', sub: 'Mandar la factura como imagen, PDF o texto', t: 'Enviar facturas por WhatsApp', roles: 'all', b: `
       <p>En cualquier factura o cotización toca <b>WhatsApp</b> y elige cómo enviarla:</p>
       <ul><li><b>Imagen y PDF:</b> el cliente ve la factura directo en el chat y además le llega el PDF adjunto. (Recomendado)</li>
       <li><b>Solo imagen:</b> una foto de la factura que se ve en el mensaje.</li>
       <li><b>Solo PDF:</b> el documento adjunto.</li>
       <li><b>Solo mensaje de texto:</b> el detalle y el total escritos, sin archivos.</li></ul>
       <p>En el celular se abre la lista para compartir: elige <b>WhatsApp</b> y el contacto. En la computadora, los archivos se descargan y se abre WhatsApp Web: arrastra los archivos al chat (o usa <b>Copiar imagen</b> y pégala con Ctrl+V).</p>` },
-    { id: 'clientes', t: 'Clientes y mapa', roles: 'staff', b: `
+    { id: 'clientes', ic: 'map', c: '#d6336c', sub: 'Fichas de clientes, pines y filtros del mapa', t: 'Clientes y mapa', roles: 'staff', b: `
       <ul><li><b>Nuevo cliente:</b> solo el nombre es obligatorio; cédula, dirección y lo demás son opcionales. Puedes crear un cliente desde facturas, cotizaciones, mantenimientos, trabajos y ofertas.</li>
       <li><b>Pin en el mapa:</b> al editar el cliente, toca el mapa, usa "Mi ubicación" o pega un enlace de Google Maps.</li>
       <li><b>Ficha del cliente:</b> todo su historial de facturas y mantenimientos, y botones de WhatsApp, Llamar, Waze y Google Maps.</li>
       <li><b>Mi ubicación:</b> en el Mapa toca <b>Mi ubicación</b> (la primera vez el celular pide permiso). Sales como un punto azul y el mapa te sigue mientras te mueves.</li>
       <li><b>Filtros del mapa:</b> por tipo de servicio, por mantenimiento (ya le toca, vencido, próximos 30 días, próximos 3 meses, entre fechas o sin mantenimiento), clientes que deben, con trabajos abiertos o sin facturas, <b>cerca de mí</b> (2, 5, 10, 25 o 50 km) y por nombre o dirección. Pasa el dedo o el ratón por un pin para ver su próximo mantenimiento, lo que debe y a cuántos km está.</li>
       <li><b>Mapa:</b> cada pin tiene el color de su servicio (aire rojo, Sheetrock azul, electricidad amarilla…). Filtra por tipo. Los pines que <b>parpadean</b> son clientes a los que ya les toca mantenimiento.</li></ul>` },
-    { id: 'servicios', t: 'Servicios y ofertas', roles: 'staff', b: `
+    { id: 'servicios', ic: 'tag', c: '#f59f00', sub: 'Lista de servicios y precios', t: 'Servicios y ofertas', roles: 'staff', b: `
       <ul><li>Crea cada servicio con su precio y su costo. Puedes ponerle un <b>precio de oferta</b> con fecha de vencimiento.</li>
       <li><b>Enviar ofertas:</b> elige el cliente y los servicios en oferta y se arma el mensaje de WhatsApp.</li></ul>` },
-    { id: 'inventario', t: 'Inventario', roles: 'staff', b: `
+    { id: 'inventario', ic: 'box', c: '#495057', sub: 'Materiales, gastables y compras', t: 'Inventario', roles: 'staff', b: `
       <ul><li>Hay dos tipos de material: <b>de venta</b> (se le cobra al cliente, como una plancha de Sheetrock) y <b>gastable</b> (tornillos, cables, cinta… que van dentro de la mano de obra). Usa las pestañas para ver cada tipo.</li>
       <li><b>Registrar compra:</b> cada vez que compres, pon la cantidad, el precio que pagaste, el suplidor y si se pagó con caja chica. La existencia sube sola y el costo se actualiza (promedio). Las compras salen en "Últimas compras".</li>
       <li>Las compras <b>no son gasto</b>: el material se vuelve costo cuando se usa en una factura o se da de salida.</li>
@@ -2026,16 +2030,16 @@
       <li>Cuando un material baja del mínimo sale en Inicio como "Inventario bajo".</li>
       <li>Al facturar un material (de venta o gastable) se descuenta solo de la existencia.</li>
       <li>Abajo verás <b>qué materiales dejan más ganancia</b> y puedes enviar la lista por WhatsApp.</li></ul>` },
-    { id: 'mantenimientos', t: 'Mantenimientos y alertas', roles: 'staff', b: `
+    { id: 'mantenimientos', ic: 'cal', c: '#c92a2a', sub: 'Avisos de mantenimiento a clientes', t: 'Mantenimientos y alertas', roles: 'staff', b: `
       <ul><li><b>Lo hice hoy:</b> registra el mantenimiento que hiciste hoy y la app crea la alerta para dentro de los meses que elijas (por ejemplo, 3 meses para un aire).</li>
       <li><b>Programar una fecha:</b> para un mantenimiento futuro.</li>
       <li><b>Alertas:</b> cuando a un cliente le toca, aparece en la pestaña Alertas con el botón para enviarle el aviso por WhatsApp. El mensaje y los días de anticipación se cambian en Ajustes.</li>
       <li>Filtra por <b>Este mes</b>, <b>Próximos 3 meses</b> o un rango <b>Desde / Hasta</b>.</li></ul>` },
-    { id: 'ganancias', t: 'Ganancias y gastos', roles: 'staff', b: `
+    { id: 'ganancias', ic: 'chart', c: '#2b8a3e', sub: 'Lo que entra, lo que sale y lo que queda', t: 'Ganancias y gastos', roles: 'staff', b: `
       <ul><li><b>Ganancias:</b> cuánto se facturó, cuánto costó y cuánto se ganó por semana, mes, año o un rango Desde / Hasta. Muestra <b>lo que más ganancia deja</b>.</li>
       <li><b>Gastos:</b> registra combustible, sueldos, herramientas y demás. La <b>ganancia real</b> es la ganancia de los trabajos menos los gastos.</li>
       <li>Los dos resúmenes se pueden enviar por WhatsApp.</li></ul>` },
-    { id: 'caja', t: 'Caja chica', roles: 'staff', b: `
+    { id: 'caja', ic: 'wallet', c: '#9c36b5', sub: 'Depósitos, gastos y reposición mensual', t: 'Caja chica', roles: 'staff', b: `
       <ul><li><b>Fondo fijo:</b> el monto que debe tener la caja (el administrador lo cambia arriba, en "cambiar").</li>
       <li><b>Depositar:</b> cuando pones dinero en la caja (transferencia o efectivo).</li>
       <li><b>Registrar gasto:</b> fecha, monto, en qué se usó, tipo (combustible, transporte, comida, herramientas…) y, si fue para un trabajo, el trabajo.</li>
@@ -2043,15 +2047,41 @@
       <li><b>Reponer:</b> cada mes la app te dice cuánto falta para completar el fondo. Toca <b>Reponer</b> y se registra el depósito.</li>
       <li>Ves el saldo, lo depositado y lo gastado por semana, mes, año o Desde / Hasta, con el saldo después de cada movimiento. El resumen se envía por WhatsApp.</li>
       <li>Los gastos de caja chica aparecen solos en <b>Gastos</b> y se restan de la ganancia real.</li></ul>` },
-    { id: 'actividad', t: 'Actividad', roles: 'staff', b: `<p>Registro de todo lo que hace cada usuario: quién creó, cambió, cobró o envió algo y cuándo. Puedes filtrar por persona.</p>` },
-    { id: 'ajustes', t: 'Ajustes', roles: 'all', b: `<p>Tema, instalar la app, cambiar tu clave y (solo el administrador) los datos de la empresa que salen en las facturas, el ITBIS y los mensajes de WhatsApp.</p>` },
+    { id: 'actividad', ic: 'log', c: '#5c7cfa', sub: 'Quién hizo qué y cuándo', t: 'Actividad', roles: 'staff', b: `<p>Registro de todo lo que hace cada usuario: quién creó, cambió, cobró o envió algo y cuándo. Puedes filtrar por persona.</p>` },
+    { id: 'ajustes', ic: 'gear', c: '#868e96', sub: 'Tema, clave, mis datos y datos de la empresa', t: 'Ajustes', roles: 'all', b: `<p>Tema, instalar la app, cambiar tu clave y (solo el administrador) los datos de la empresa que salen en las facturas, el ITBIS y los mensajes de WhatsApp.</p>` },
   ];
+  // Palabras de botones y módulos que salen con su iconito en el instructivo
+  const GUIDE_WORDS = [
+    [/^(Instalar la app|Instalar)/i, 'download'], [/WhatsApp/i, 'wa'], [/PDF/, 'pdf'], [/imagen/i, 'image'],
+    [/^Editar/i, 'edit'], [/^(Eliminar|Borrar)/i, 'trash'], [/^(Nuev|Agregar|Crear)/i, 'plus'], [/Mi ubicación/i, 'locate'],
+    [/^Ajustes/i, 'gear'], [/Caja chica/i, 'wallet'], [/^Mapa/i, 'map'], [/^Trabajos/i, 'briefcase'], [/^(Facturas?|Cotizaci)/i, 'invoice'],
+    [/^Inventario/i, 'box'], [/^Usuarios/i, 'users'], [/^Clientes/i, 'users'], [/^Gastos/i, 'cash'], [/^Ganancias/i, 'chart'],
+    [/^(Cobrad|Cobrar|Marcar cobrada)/i, 'check'], [/^Compra/i, 'cash'], [/^(Depositar|Reponer)/i, 'wallet'], [/^Enviar acceso/i, 'link'],
+    [/clave/i, 'lock'], [/^Mantenimiento/i, 'cal'], [/^Actividad/i, 'log'], [/^Más$/, 'more'], [/^Notificaciones|Avisos/i, 'bell'],
+    [/^(Pendiente|En atención|Resuelto)$/i, 'dot'],
+  ];
+  const STATE_DOT = { pendiente: 'var(--amber, #f59f00)', 'en atención': '#1c7ed6', resuelto: 'var(--green)' };
+  const decorateGuide = (html) => html.replace(/<b>([^<]{1,60})<\/b>/g, (m, txt) => {
+    const clean = txt.replace(/[:.]$/, '').trim();
+    const hit = GUIDE_WORDS.find(([re]) => re.test(clean));
+    if (!hit) return m;
+    if (hit[1] === 'dot') return `<b class="gk"><span class="dot" style="--c:${STATE_DOT[clean.toLowerCase()] || 'var(--accent)'}"></span>${txt}</b>`;
+    return `<b class="gk">${icon(hit[1])}${txt}</b>`;
+  });
   PAGES.instructivo = async (main) => {
     const list = GUIDE.filter((g) => g.roles === 'all' || isStaff());
     main.innerHTML = `
-      <div class="page-head"><div><h1>Instructivo</h1><div class="muted small">Cómo usar la app, paso a paso. Toca un tema para abrirlo.</div></div></div>
-      <input class="search" type="search" placeholder="Buscar en el instructivo" style="margin-bottom:12px;width:100%">
-      <div class="guide">${list.map((g, i) => `<details class="card" data-g="${g.id}" ${i === 0 ? 'open' : ''}><summary>${esc(g.t)}</summary><div class="guide-body">${g.b}</div></details>`).join('')}</div>`;
+      <div class="card pad guide-hero"><img src="/icons/logo-600.jpg" alt="SEGEMAT S.R.L.">
+        <div><h1 style="margin:0">Instructivo</h1><div class="muted small">Cómo usar la app de SEGEMAT, paso a paso. Toca un tema para aprenderlo.</div></div></div>
+      <div class="guide-tiles">${list.map((g) => `<button type="button" class="guide-tile" data-go="${g.id}" style="--c:${g.c}"><span class="gi">${icon(g.ic)}</span><span>${esc(g.t)}</span></button>`).join('')}</div>
+      <label class="guide-search">${icon('search')}<input class="search" type="search" placeholder="Buscar en el instructivo (ej.: factura, clave, mapa)"></label>
+      <div class="guide">${list.map((g, i) => `<details class="card" id="guia-${g.id}" data-g="${g.id}" style="--c:${g.c}" ${i === 0 ? 'open' : ''}>
+        <summary><span class="gi">${icon(g.ic)}</span><span class="gt"><span>${esc(g.t)}</span><small>${esc(g.sub || '')}</small></span></summary>
+        <div class="guide-body">${decorateGuide(g.b)}</div></details>`).join('')}</div>
+      <div class="card pad notice" style="margin-top:12px">${icon('bulb')}<div><b>Consejo:</b> las palabras con iconito son los mismos botones que vas a ver en la app. Si algo no te sale, pregúntale al administrador.</div></div>`;
+    $$('[data-go]', main).forEach((b) => (b.onclick = () => {
+      const d = $(`#guia-${b.dataset.go}`, main); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
     $('.search', main).oninput = debounce((e) => {
       const q = e.target.value.toLowerCase().trim();
       $$('.guide details', main).forEach((d) => {
