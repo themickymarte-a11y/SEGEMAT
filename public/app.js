@@ -932,7 +932,15 @@
     html: `<div class="pin2${alert ? ' alert' : ''}" style="--c:${color}"><i></i></div>`,
   });
 
-  let mapFilter = 'todos';
+  // Filtros del mapa (se recuerdan mientras la app está abierta)
+  const mapF = { cat: 'todos', maint: 'todos', from: '', to: '', extra: '', near: 0, q: '' };
+  let myPos = null, geoWatch = null;
+  const kmBetween = (a, b) => {
+    const R = 6371, rad = (x) => (x * Math.PI) / 180;
+    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  };
   PAGES.mapa = async (main, arg) => {
     const data = await api('map');
     const clients = data.clients;
@@ -943,27 +951,97 @@
     });
     const present = [...new Set(pinned.map((c) => c.mainCat || 'Otros'))];
     const alerts = pinned.filter((c) => c.alert).length;
+    const t = today();
+    const maintOk = (c) => {
+      const d = c.next_due;
+      switch (mapF.maint) {
+        case 'toca': return c.alert;
+        case 'vencido': return d && d < t;
+        case '30': return d && d <= addDays(t, 30);
+        case '90': return d && d <= addDays(t, 90);
+        case 'rango': return d && (!mapF.from || d >= mapF.from) && (!mapF.to || d <= mapF.to);
+        case 'sin': return !d;
+        default: return true;
+      }
+    };
+    const extraOk = (c) => mapF.extra === 'deuda' ? c.owed > 0 : mapF.extra === 'trabajos' ? c.open_jobs > 0 : mapF.extra === 'nuevos' ? !c.invoices : true;
+    const nearOk = (c) => !mapF.near || !myPos || kmBetween(myPos, c) <= mapF.near;
+    const qOk = (c) => !mapF.q || `${c.name} ${c.address || ''} ${c.phone || ''}`.toLowerCase().includes(mapF.q.toLowerCase());
+    const catOk = (c) => mapF.cat === 'todos' || (mapF.cat === 'alerta' ? c.alert : (c.mainCat || 'Otros') === mapF.cat);
+    const shown = pinned.filter((c) => catOk(c) && maintOk(c) && extraOk(c) && nearOk(c) && qOk(c));
+    const active = [mapF.cat !== 'todos', mapF.maint !== 'todos', !!mapF.extra, !!mapF.near, !!mapF.q].filter(Boolean).length;
     main.innerHTML = `
-      <div class="page-head"><div><h1>Mapa de clientes</h1><div class="muted small">${pinned.length} de ${clients.length} clientes con ubicación${alerts ? ` · <b style="color:var(--red)">${alerts} con mantenimiento pendiente</b>` : ''}</div></div>
-        <div class="actions"><button class="btn primary" data-new>${icon('plus')}Nuevo cliente</button></div></div>
+      <div class="page-head"><div><h1>Mapa de clientes</h1><div class="muted small">Se ven <b>${shown.length}</b> de ${pinned.length} clientes con ubicación${alerts ? ` · <b style="color:var(--red)">${alerts} con mantenimiento pendiente</b>` : ''}</div></div>
+        <div class="actions"><button class="btn" data-me>${icon('locate')}Mi ubicación</button><button class="btn primary" data-new>${icon('plus')}Nuevo cliente</button></div></div>
       <div class="toolbar map-filters">
-        <button class="chip ${mapFilter === 'todos' ? 'active' : ''}" data-f="todos">Todos</button>
-        <button class="chip ${mapFilter === 'alerta' ? 'active' : ''}" data-f="alerta"><span class="dot blink" style="--c:var(--red)"></span>Toca mantenimiento${alerts ? ` (${alerts})` : ''}</button>
-        ${present.map((cat) => `<button class="chip ${mapFilter === cat ? 'active' : ''}" data-f="${esc(cat)}"><span class="dot" style="--c:${cat === 'Otros' ? OTHER_COLOR : catColor(cat)}"></span>${esc(cat.replace(' (paneles de yeso)', ''))}</button>`).join('')}
+        <button class="chip ${mapF.cat === 'todos' ? 'active' : ''}" data-f="todos">Todos los tipos</button>
+        <button class="chip ${mapF.cat === 'alerta' ? 'active' : ''}" data-f="alerta"><span class="dot blink" style="--c:var(--red)"></span>Toca mantenimiento${alerts ? ` (${alerts})` : ''}</button>
+        ${present.map((cat) => `<button class="chip ${mapF.cat === cat ? 'active' : ''}" data-f="${esc(cat)}"><span class="dot" style="--c:${cat === 'Otros' ? OTHER_COLOR : catColor(cat)}"></span>${esc(cat.replace(' (paneles de yeso)', ''))}</button>`).join('')}
       </div>
+      <details class="map-more" ${window.innerWidth > 760 || mapF.maint !== 'todos' || mapF.extra || mapF.near || mapF.q ? 'open' : ''}><summary>Más filtros: mantenimiento, deudas, distancia y búsqueda</summary>
+      <div class="map-tools">
+        <label class="field"><span>Mantenimiento</span><select data-mf="maint">
+          ${[['todos', 'Todos'], ['toca', 'Ya le toca (aviso)'], ['vencido', 'Vencido'], ['30', 'En los próximos 30 días'], ['90', 'En los próximos 3 meses'], ['rango', 'Entre fechas…'], ['sin', 'Sin mantenimiento programado']].map(([v, l]) => `<option value="${v}" ${mapF.maint === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        ${mapF.maint === 'rango' ? `<label class="field"><span>Desde</span><input type="date" data-mf="from" value="${esc(mapF.from)}"></label><label class="field"><span>Hasta</span><input type="date" data-mf="to" value="${esc(mapF.to)}"></label>` : ''}
+        <label class="field"><span>Mostrar</span><select data-mf="extra">
+          ${[['', 'Todos los clientes'], ['deuda', 'Con facturas por cobrar'], ['trabajos', 'Con trabajos abiertos'], ['nuevos', 'Sin facturas todavía']].map(([v, l]) => `<option value="${v}" ${mapF.extra === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="field"><span>Cerca de mí</span><select data-mf="near">
+          ${[[0, 'Cualquier distancia'], [2, 'A 2 km'], [5, 'A 5 km'], [10, 'A 10 km'], [25, 'A 25 km'], [50, 'A 50 km']].map(([v, l]) => `<option value="${v}" ${+mapF.near === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="field" style="flex:1;min-width:180px"><span>Buscar</span><input type="search" data-mf="q" value="${esc(mapF.q)}" placeholder="Nombre, dirección o teléfono"></label>
+        ${active ? `<button class="btn ghost" data-clear style="align-self:end">${icon('x')}Quitar filtros</button>` : ''}
+      </div></details>
       <div class="map" id="big-map"></div>
-      <p class="small muted">Toca un pin para abrir la ficha del cliente. Los pines que parpadean son clientes a los que ya les toca mantenimiento. ${clients.length - pinned.length ? `Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.` : ''}</p>`;
+      <p class="small muted">Toca un pin para abrir la ficha del cliente. Los pines que parpadean son clientes a los que ya les toca mantenimiento. El punto azul eres tú.${clients.length - pinned.length ? ` Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.` : ''}</p>`;
     $('[data-new]', main).onclick = () => clientEditor(null, (id) => { refresh(); setTimeout(() => clientView(id), 400); });
-    $$('[data-f]', main).forEach((b) => (b.onclick = () => { mapFilter = b.dataset.f; refresh(); }));
+    $$('[data-f]', main).forEach((b) => (b.onclick = () => { mapF.cat = b.dataset.f; refresh(); }));
+    $$('[data-mf]', main).forEach((el) => {
+      const k = el.dataset.mf;
+      const apply = () => {
+        mapF[k] = k === 'near' ? +el.value : el.value;
+        if (k === 'near' && mapF.near && !myPos) toast('Toca "Mi ubicación" para usar el filtro de distancia');
+        refresh();
+      };
+      if (k === 'q') el.oninput = debounce(apply, 400); else el.onchange = apply;
+    });
+    const clr = $('[data-clear]', main); if (clr) clr.onclick = () => { Object.assign(mapF, { cat: 'todos', maint: 'todos', from: '', to: '', extra: '', near: 0, q: '' }); refresh(); };
     const map = await makeMap($('#big-map'));
     const L = window.L;
-    const shown = pinned.filter((c) => mapFilter === 'todos' || (mapFilter === 'alerta' ? c.alert : (c.mainCat || 'Otros') === mapFilter));
     const markers = shown.map((c) => {
+      const tip = `<b>${esc(c.name)}</b>${c.next_due ? `<br>Mantenimiento: ${dateFmt(c.next_due)}` : ''}${c.owed > 0 ? `<br>Debe: ${money(c.owed)}` : ''}${c.open_jobs ? `<br>Trabajos abiertos: ${c.open_jobs}` : ''}${myPos ? `<br>A ${kmBetween(myPos, c).toFixed(1)} km de ti` : ''}`;
       const mk = L.marker([c.lat, c.lng], { icon: pinIconFor(c.mainCat ? catColor(c.mainCat) : OTHER_COLOR, c.alert), title: c.name }).addTo(map);
+      mk.bindTooltip(tip, { direction: 'top', offset: [0, -26] });
       mk.on('click', () => clientView(c.id));
       return mk;
     });
+    // Mi ubicación: punto azul que se mueve contigo
+    let meMarker = null, meCircle = null;
+    const drawMe = () => {
+      if (!myPos) return;
+      if (!meMarker) {
+        meCircle = L.circle([myPos.lat, myPos.lng], { radius: myPos.acc || 30, color: '#1c7ed6', weight: 1, fillOpacity: 0.12 }).addTo(map);
+        meMarker = L.marker([myPos.lat, myPos.lng], { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 1000, title: 'Tú estás aquí' }).addTo(map).bindTooltip('Tú estás aquí');
+      } else { meMarker.setLatLng([myPos.lat, myPos.lng]); meCircle.setLatLng([myPos.lat, myPos.lng]).setRadius(myPos.acc || 30); }
+    };
+    const startGeo = (center) => {
+      if (!navigator.geolocation) return toast('Este equipo no permite ver la ubicación', true);
+      if (geoWatch !== null) navigator.geolocation.clearWatch(geoWatch);
+      let first = true;
+      geoWatch = navigator.geolocation.watchPosition((p) => {
+        const hadPos = !!myPos;
+        myPos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+        if (!$('#big-map')) { navigator.geolocation.clearWatch(geoWatch); geoWatch = null; return; }
+        drawMe();
+        if (center && first) map.setView([myPos.lat, myPos.lng], Math.max(map.getZoom(), 14));
+        if (first && !hadPos && mapF.near) refresh();
+        first = false;
+      }, (e) => toast(e.code === 1 ? 'Permite el acceso a la ubicación en el navegador para verte en el mapa' : 'No se pudo obtener tu ubicación', true), { enableHighAccuracy: true, maximumAge: 30000, timeout: 15000 });
+    };
+    $('[data-me]', main).onclick = () => { if (myPos) { drawMe(); map.setView([myPos.lat, myPos.lng], Math.max(map.getZoom(), 14)); } startGeo(!myPos); };
+    drawMe();
+    // Si ya diste permiso antes, se muestra solo
+    try { navigator.permissions?.query({ name: 'geolocation' }).then((r) => { if (r.state === 'granted') startGeo(false); }).catch(() => {}); } catch (e) {}
     if (markers.length) map.fitBounds(L.featureGroup(markers).getBounds().pad(0.2), { maxZoom: 15 });
+    else if (myPos) map.setView([myPos.lat, myPos.lng], 13);
     if (arg) clientView(+arg);
   };
 
@@ -1909,6 +1987,8 @@
       <ul><li><b>Nuevo cliente:</b> solo el nombre es obligatorio; cédula, dirección y lo demás son opcionales. Puedes crear un cliente desde facturas, cotizaciones, mantenimientos, trabajos y ofertas.</li>
       <li><b>Pin en el mapa:</b> al editar el cliente, toca el mapa, usa "Mi ubicación" o pega un enlace de Google Maps.</li>
       <li><b>Ficha del cliente:</b> todo su historial de facturas y mantenimientos, y botones de WhatsApp, Llamar, Waze y Google Maps.</li>
+      <li><b>Mi ubicación:</b> en el Mapa toca <b>Mi ubicación</b> (la primera vez el celular pide permiso). Sales como un punto azul y el mapa te sigue mientras te mueves.</li>
+      <li><b>Filtros del mapa:</b> por tipo de servicio, por mantenimiento (ya le toca, vencido, próximos 30 días, próximos 3 meses, entre fechas o sin mantenimiento), clientes que deben, con trabajos abiertos o sin facturas, <b>cerca de mí</b> (2, 5, 10, 25 o 50 km) y por nombre o dirección. Pasa el dedo o el ratón por un pin para ver su próximo mantenimiento, lo que debe y a cuántos km está.</li>
       <li><b>Mapa:</b> cada pin tiene el color de su servicio (aire rojo, Sheetrock azul, electricidad amarilla…). Filtra por tipo. Los pines que <b>parpadean</b> son clientes a los que ya les toca mantenimiento.</li></ul>` },
     { id: 'servicios', t: 'Servicios y ofertas', roles: 'staff', b: `
       <ul><li>Crea cada servicio con su precio y su costo. Puedes ponerle un <b>precio de oferta</b> con fecha de vencimiento.</li>

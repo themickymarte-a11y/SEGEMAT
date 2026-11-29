@@ -935,22 +935,27 @@ async function api(req, env) {
     case 'map': {
       // Clientes con sus tipos de servicio (de sus facturas y mantenimientos) y si ya les toca mantenimiento
       const days = num((await getSettings(env)).alert_days, 7);
-      const [cl, cats, maint] = await env.DB.batch([
+      const [cl, cats, maint, invs, jobsOpen] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, phone, address, lat, lng, category FROM clients ORDER BY name'),
         env.DB.prepare(`SELECT i.client_id, COALESCE(s.category, '') AS category, it.description, SUM(it.qty*it.unit_price) AS income
           FROM invoice_items it JOIN invoices i ON i.id = it.invoice_id LEFT JOIN services s ON s.id = it.ref_id AND it.item_type = 'servicio'
           WHERE it.item_type = 'servicio' AND i.client_id IS NOT NULL AND i.status != 'anulada' GROUP BY i.client_id, s.category, it.description`),
         env.DB.prepare(`SELECT client_id, title, due_date, status FROM maintenances WHERE client_id IS NOT NULL`),
+        env.DB.prepare(`SELECT client_id, COUNT(*) AS n, COALESCE(SUM(CASE WHEN status='pendiente' THEN total END),0) AS owed FROM invoices WHERE kind='factura' AND status != 'anulada' AND client_id IS NOT NULL GROUP BY client_id`),
+        env.DB.prepare(`SELECT client_id, COUNT(*) AS n FROM jobs WHERE status != 'resuelto' AND client_id IS NOT NULL GROUP BY client_id`),
       ]);
       const limit = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-      const clients = cl.results.map((c) => ({ ...c, cats: [], alert: false, rows: [] }));
+      const clients = cl.results.map((c) => ({ ...c, alert: false, rows: [], next_due: null, invoices: 0, owed: 0, open_jobs: 0 }));
       const byId = Object.fromEntries(clients.map((c) => [c.id, c]));
       for (const r of cats.results) if (byId[r.client_id]) byId[r.client_id].rows.push({ text: r.category || r.description, weight: r.income });
       for (const m of maint.results) {
         const c = byId[m.client_id]; if (!c) continue;
         c.rows.push({ text: m.title, weight: 1 });
         if (m.status !== 'hecho' && m.due_date <= limit) c.alert = true;
+        if (m.status !== 'hecho' && (!c.next_due || m.due_date < c.next_due)) c.next_due = m.due_date;
       }
+      for (const r of invs.results) if (byId[r.client_id]) { byId[r.client_id].invoices = r.n; byId[r.client_id].owed = r.owed; }
+      for (const r of jobsOpen.results) if (byId[r.client_id]) byId[r.client_id].open_jobs = r.n;
       for (const c of clients) { c.rows.sort((a, b) => b.weight - a.weight); c.texts = c.rows.map((r) => r.text); delete c.rows; }
       return json({ clients });
     }

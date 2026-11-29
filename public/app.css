@@ -300,3 +300,11 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .internal h3 { font-size: .95rem; }
 .grid > * { min-width: 0; }
 .list { grid-template-columns: minmax(0, 1fr); }
+.map-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
+.map-tools .field { min-width: 150px; }
+.me-dot { width: 20px; height: 20px; border-radius: 50%; background: #1c7ed6; border: 3px solid #fff; box-shadow: 0 0 0 2px rgba(28,126,214,.35), 0 2px 6px rgba(0,0,0,.4); animation: mepulse 2s ease-out infinite; }
+@keyframes mepulse { 0% { box-shadow: 0 0 0 0 rgba(28,126,214,.6), 0 2px 6px rgba(0,0,0,.4); } 100% { box-shadow: 0 0 0 16px rgba(28,126,214,0), 0 2px 6px rgba(0,0,0,.4); } }
+@media (prefers-reduced-motion: reduce) { .me-dot { animation: none; } }
+@media (max-width: 760px) { .map-tools .field { flex: 1 1 45%; min-width: 0; } }
+.map-more > summary { cursor: pointer; font-weight: 600; font-size: .9rem; color: var(--accent); margin-bottom: 10px; }
+@media (min-width: 761px) { .map-more > summary { display: none; } }
