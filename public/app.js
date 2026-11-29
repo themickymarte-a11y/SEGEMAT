@@ -821,7 +821,7 @@
     draw();
     $('.search', main).oninput = debounce((e) => { clientSearch = e.target.value; draw(); }, 120);
     $('[data-new]', main).onclick = () => clientEditor(null, (id) => { refresh(); setTimeout(() => clientView(id), 400); });
-    if (arg) clientView(+arg);
+    if (arg) { const c = shown.find((x) => x.id === +arg); if (c) { showCard(c); map.setView([c.lat, c.lng], 16); } else clientView(+arg); }
   };
 
   function clientEditor(c, after) {
@@ -1018,8 +1018,8 @@
         <label class="field" style="flex:1;min-width:180px"><span>Buscar</span><input type="search" data-mf="q" value="${esc(mapF.q)}" placeholder="Nombre, dirección o teléfono"></label>
         ${active ? `<button class="btn ghost" data-clear style="align-self:end">${icon('x')}Quitar filtros</button>` : ''}
       </div></details>
-      <div class="map" id="big-map"></div>
-      <p class="small muted">Toca un pin para abrir la ficha del cliente. Los pines que parpadean son clientes a los que ya les toca mantenimiento. El punto azul eres tú.${clients.length - pinned.length ? ` Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.` : ''}</p>`;
+      <div class="map-wrap"><div class="map" id="big-map"></div><div class="map-card hidden" data-mcard></div></div>
+      <p class="small muted">Toca un pin para ver la tarjeta del cliente (con Ver ficha, Factura, Trabajo, Llamar, WhatsApp y Cómo llegar en Google Maps o Waze). Los pines que parpadean son clientes a los que ya les toca mantenimiento. El punto azul eres tú.${clients.length - pinned.length ? ` Para que un cliente aparezca aquí, ábrelo en <a href="#/clientes">Clientes</a>, toca Editar y pon su pin.` : ''}</p>`;
     $('[data-new]', main).onclick = () => clientEditor(null, (id) => { refresh(); setTimeout(() => clientView(id), 400); });
     $$('[data-f]', main).forEach((b) => (b.onclick = () => { mapF.cat = b.dataset.f; refresh(); }));
     $$('[data-mf]', main).forEach((el) => {
@@ -1038,9 +1038,44 @@
       const tip = `<b>${esc(c.name)}</b>${c.next_due ? `<br>Mantenimiento: ${dateFmt(c.next_due)}` : ''}${c.owed > 0 ? `<br>Debe: ${money(c.owed)}` : ''}${c.open_jobs ? `<br>Trabajos abiertos: ${c.open_jobs}` : ''}${myPos ? `<br>A ${kmBetween(myPos, c).toFixed(1)} km de ti` : ''}`;
       const mk = L.marker([c.lat, c.lng], { icon: pinIconFor(c.mainCat ? catColor(c.mainCat) : OTHER_COLOR, c.alert), title: c.name }).addTo(map);
       mk.bindTooltip(tip, { direction: 'top', offset: [0, -26] });
-      mk.on('click', () => clientView(c.id));
+      mk.on('click', () => { showCard(c); map.panTo([c.lat, c.lng]); });
       return mk;
     });
+    // Tarjeta del cliente (al tocar un pin). "Ver ficha" abre la ficha completa.
+    const card = $('[data-mcard]', main);
+    const showCard = (c) => {
+      const t0 = today();
+      const maintTxt = c.alert ? `<span class="mc-badge red">${icon('cal')}Le toca mantenimiento${c.next_due ? ' · ' + dateFmt(c.next_due) : ''}</span>`
+        : c.next_due ? `<span class="mc-badge ${c.next_due < t0 ? 'red' : 'blue'}">${icon('cal')}${c.next_due < t0 ? 'Vencido' : 'Próximo'}: ${dateFmt(c.next_due)}</span>`
+        : `<span class="mc-badge">${icon('cal')}Sin mantenimiento</span>`;
+      const catC = c.mainCat ? catColor(c.mainCat) : OTHER_COLOR;
+      card.innerHTML = `<button type="button" class="mc-x" data-mc-close aria-label="Cerrar">${icon('x')}</button>
+        <h3>${esc(c.name)}</h3>
+        <div class="mc-sub">${[c.phone ? esc(c.phone) : '', c.address ? esc(c.address) : ''].filter(Boolean).join(' · ') || 'Sin teléfono ni dirección'}</div>
+        <div class="mc-badges"><span class="mc-badge" style="--c:${catC}"><span class="dot" style="--c:${catC}"></span>${esc((c.mainCat || 'Otros').replace(' (paneles de yeso)', ''))}</span>
+          ${maintTxt}
+          ${c.owed > 0 ? `<span class="mc-badge red">${icon('cash')}Debe ${money(c.owed)}</span>` : c.invoices ? `<span class="mc-badge green">${icon('check')}Al día</span>` : `<span class="mc-badge">${icon('invoice')}Sin facturas</span>`}
+          ${c.open_jobs ? `<span class="mc-badge blue">${icon('briefcase')}${c.open_jobs} trabajo${c.open_jobs > 1 ? 's' : ''} abierto${c.open_jobs > 1 ? 's' : ''}</span>` : ''}</div>
+        <div class="mc-sub">${icon('nav')} ${myPos ? `A <b>${kmBetween(myPos, c).toFixed(1)} km</b> de ti` : 'Toca "Mi ubicación" para ver a qué distancia está'}</div>
+        <div class="mc-actions">
+          <button type="button" class="btn mc-dark" data-mc="ficha">${icon('users')}Ver ficha</button>
+          <button type="button" class="btn mc-yellow" data-mc="factura">${icon('plus')}Factura</button>
+          <button type="button" class="btn" data-mc="trabajo">${icon('briefcase')}Trabajo</button>
+          ${c.phone ? `<a class="btn" href="tel:${esc(String(c.phone).replace(/[^0-9+]/g, ''))}">${icon('phone')}Llamar</a>
+          <a class="btn" href="${waLink(c.phone, '')}" target="_blank" rel="noopener">${icon('wa')}WhatsApp</a>` : ''}
+        </div>
+        <div class="mc-title">Cómo llegar</div>
+        <div class="mc-go">
+          <a class="btn mc-gmaps" href="https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}" target="_blank" rel="noopener">${icon('nav')}Google Maps</a>
+          <a class="btn mc-waze" href="https://waze.com/ul?ll=${c.lat},${c.lng}&navigate=yes" target="_blank" rel="noopener">${icon('map')}Waze</a>
+        </div>`;
+      card.classList.remove('hidden');
+      $('[data-mc-close]', card).onclick = () => card.classList.add('hidden');
+      $('[data-mc="ficha"]', card).onclick = () => clientView(c.id);
+      $('[data-mc="factura"]', card).onclick = () => invoiceEditor({ kind: 'factura', clientId: c.id });
+      $('[data-mc="trabajo"]', card).onclick = () => jobEditor(null, { client_id: c.id });
+    };
+    map.on('click', () => card.classList.add('hidden'));
     // Mi ubicación: punto azul que se mueve contigo
     let meMarker = null, meCircle = null;
     const drawMe = () => {
@@ -2020,7 +2055,8 @@
       <li><b>Ficha del cliente:</b> todo su historial de facturas y mantenimientos, y botones de WhatsApp, Llamar, Waze y Google Maps.</li>
       <li><b>Mi ubicación:</b> en el Mapa toca <b>Mi ubicación</b> (la primera vez el celular pide permiso). Sales como un punto azul y el mapa te sigue mientras te mueves.</li>
       <li><b>Filtros del mapa:</b> por tipo de servicio, por mantenimiento (ya le toca, vencido, próximos 30 días, próximos 3 meses, entre fechas o sin mantenimiento), clientes que deben, con trabajos abiertos o sin facturas, <b>cerca de mí</b> (2, 5, 10, 25 o 50 km) y por nombre o dirección. Pasa el dedo o el ratón por un pin para ver su próximo mantenimiento, lo que debe y a cuántos km está.</li>
-      <li><b>Mapa:</b> cada pin tiene el color de su servicio (aire rojo, Sheetrock azul, electricidad amarilla…). Filtra por tipo. Los pines que <b>parpadean</b> son clientes a los que ya les toca mantenimiento.</li></ul>` },
+      <li><b>Mapa:</b> cada pin tiene el color de su servicio (aire rojo, Sheetrock azul, electricidad amarilla…). Filtra por tipo. Los pines que <b>parpadean</b> son clientes a los que ya les toca mantenimiento.</li>
+      <li><b>Tarjeta del cliente:</b> en el Mapa toca un pin y sale su tarjeta con el tipo de servicio, cuándo le toca mantenimiento, si debe o está al día, sus trabajos abiertos y a cuántos km está de ti. Desde ahí: <b>Ver ficha</b> (la ficha completa de siempre), <b>Factura</b>, <b>Trabajo</b>, <b>Llamar</b>, <b>WhatsApp</b> y <b>Cómo llegar</b> con <b>Google Maps</b> o <b>Waze</b>. Toca la X o el mapa para cerrarla.</li></ul>` },
     { id: 'servicios', ic: 'tag', c: '#f59f00', sub: 'Lista de servicios y precios', t: 'Servicios y ofertas', roles: 'staff', b: `
       <ul><li>Crea cada servicio con su precio y su costo. Puedes ponerle un <b>precio de oferta</b> con fecha de vencimiento.</li>
       <li><b>Enviar ofertas:</b> elige el cliente y los servicios en oferta y se arma el mensaje de WhatsApp.</li></ul>` },
@@ -2069,7 +2105,7 @@
   const GUIDE_WORDS = [
     [/^(Instalar la app|Instalar)/i, 'download'], [/WhatsApp/i, 'wa'], [/PDF/, 'pdf'], [/imagen/i, 'image'],
     [/^Editar/i, 'edit'], [/^(Eliminar|Borrar)/i, 'trash'], [/^(Nuev|Agregar|Crear)/i, 'plus'], [/Mi ubicación/i, 'locate'],
-    [/^Ajustes/i, 'gear'], [/Caja chica/i, 'wallet'], [/^Mapa/i, 'map'], [/^Trabajos/i, 'briefcase'], [/^(Facturas?|Cotizaci)/i, 'invoice'],
+    [/^Ajustes/i, 'gear'], [/Caja chica/i, 'wallet'], [/^Mapa/i, 'map'], [/Google Maps|Waze/, 'nav'], [/^Llamar/, 'phone'], [/^Ver ficha/, 'users'], [/^Trabajos/i, 'briefcase'], [/^(Facturas?|Cotizaci)/i, 'invoice'],
     [/^Inventario/i, 'box'], [/^Usuarios/i, 'users'], [/^Clientes/i, 'users'], [/^Gastos/i, 'cash'], [/^Ganancias/i, 'chart'],
     [/^(Cobrad|Cobrar|Marcar cobrada)/i, 'check'], [/^Compra/i, 'cash'], [/^(Depositar|Reponer)/i, 'wallet'], [/^Enviar acceso/i, 'link'],
     [/clave/i, 'lock'], [/^Mantenimiento/i, 'cal'], [/^Actividad/i, 'log'], [/^Más$/, 'more'], [/^Notificaciones|Avisos/i, 'bell'],
