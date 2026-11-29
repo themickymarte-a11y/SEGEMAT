@@ -126,7 +126,7 @@
   }
   const invalidate = (...names) => names.forEach((n) => delete state.cache[n]);
 
-  const SERVICE_CATEGORIES = ['Electricidad', 'Plomería', 'Sheetrock (paneles de yeso)', 'Pintura', 'Aire acondicionado', 'Albañilería', 'Herrería', 'Carpintería', 'Impermeabilización', 'Mantenimiento general', 'Limpieza'];
+  const SERVICE_CATEGORIES = ['Electricidad', 'Plomería', 'Sheetrock (paneles de yeso)', 'Pintura', 'Aire acondicionado', 'Construcción', 'Albañilería', 'Herrería', 'Carpintería', 'Impermeabilización', 'Mantenimiento general', 'Limpieza'];
   const EXPENSE_CATEGORIES = ['Materiales', 'Combustible', 'Transporte', 'Sueldos', 'Herramientas', 'Alquiler', 'Servicios (luz, agua, internet)', 'Publicidad', 'Otros'];
 
   // ================= tema e instalación =================
@@ -296,6 +296,7 @@
         <div class="row">${field('Cédula', 'cedula', '', 'text', 'required inputmode="numeric" placeholder="000-0000000-0"')}${field('Teléfono / WhatsApp', 'phone', '', 'tel', 'required autocomplete="tel" placeholder="809-000-0000"')}</div>
         ${field('Correo (opcional)', 'email', '', 'email', 'autocomplete="email"')}
         ${field('Dirección (opcional)', 'address', '', 'text', 'autocomplete="street-address"')}
+        ${select('Tu especialidad', 'segment', [['', 'Varias / todas'], ...SEGMENTS.map((x) => [x, x])], '')}
         ${field('Usuario para entrar (sin espacios)', 'username', '', 'text', 'required autocapitalize="none" autocomplete="username" placeholder="ej.: juan.perez"')}
         <div class="row">${field('Clave (mínimo 6)', 'password', '', 'password', 'required minlength="6" autocomplete="new-password"')}${field('Repite la clave', 'password2', '', 'password', 'required minlength="6" autocomplete="new-password"')}</div>
         <button class="btn primary block">Enviar solicitud</button>
@@ -595,23 +596,23 @@
     drawLines();
   }
 
-  function publicUrl(inv) { return `${location.origin}/ver?t=${inv.public_token}`; }
   function invoiceMessage(inv) {
     const kindName = inv.kind === 'factura' ? 'factura' : 'cotización';
     const lines = inv.items.map((i) => `• ${i.description}${+i.qty !== 1 ? ' x' + +i.qty : ''}: ${money(i.qty * i.unit_price)}`).join('\n');
     return `Hola${inv.client_name ? ' ' + inv.client_name.split(' ')[0] : ''}, le saluda ${state.settings.company_name || 'SEGEMAT'}.\n\n` +
       `Le enviamos su ${kindName} *${inv.number}* del ${dateFmt(inv.date)}:\n${lines}\n\n*Total: ${money(inv.total)}*` +
       (inv.kind === 'factura' ? `\nEstado: ${inv.status === 'cobrada' ? 'Pagada ✅' : 'Pendiente de pago'}` : '') +
-      `\n\nPuede verla y descargarla en PDF aquí:\n${publicUrl(inv)}`;
+      `\n\n¡Gracias por preferirnos!`;
   }
 
-  // Elegir cómo mandar la factura: imagen (se ve en el chat), PDF adjunto, las dos, o solo el enlace
+  // Elegir cómo mandar la factura: imagen (se ve en el chat), PDF adjunto, las dos, o solo el texto
   let shareMode = (() => { try { return localStorage.getItem('shareMode') || 'ambos'; } catch (e) { return 'ambos'; } })();
   async function shareInvoice(inv) {
     const label = inv.kind === 'factura' ? 'factura' : 'cotización';
     const modes = [['ambos', 'Imagen y PDF', 'El cliente ve la factura en el chat y además recibe el PDF.'], ['imagen', 'Solo imagen', 'Una foto de la factura que se ve en el mensaje.'],
-      ['pdf', 'Solo PDF', 'El documento PDF adjunto.'], ['enlace', 'Solo mensaje con enlace', 'Texto con el total y un enlace para verla y descargarla.']];
+      ['pdf', 'Solo PDF', 'El documento PDF adjunto.'], ['texto', 'Solo mensaje de texto', 'El detalle y el total escritos en el mensaje, sin archivos.']];
     let png = null, pdf = null, url = null;
+    if (!modes.some((x) => x[0] === shareMode)) shareMode = 'ambos';
     const m = modal({
       title: `Enviar ${label} ${inv.number} por WhatsApp`,
       wide: true,
@@ -630,12 +631,12 @@
         } },
         'spacer',
         { label: 'Enviar', wa: true, icon: 'wa', keepOpen: true, onClick: async (d, close) => {
-          const mode = $('[name=mode]:checked', d).value; shareMode = mode; try { localStorage.setItem('shareMode', mode); } catch (e) {}
+          const mode = ($('[name=mode]:checked', d) || {}).value || 'ambos'; shareMode = mode; try { localStorage.setItem('shareMode', mode); } catch (e) {}
           const text = $('[name=msg]', d).value;
-          if (mode !== 'enlace' && !png) throw new Error('Espera un momento, se están preparando los archivos');
+          if (mode !== 'texto' && !png) throw new Error('Espera un momento, se están preparando los archivos');
           const files = mode === 'ambos' ? [png, pdf] : mode === 'imagen' ? [png] : mode === 'pdf' ? [pdf] : [];
           const log = (detail) => api('whatsapp-log', { method: 'POST', body: { entity: label, entity_id: inv.id, detail } }).catch(() => {});
-          const what = { ambos: 'imagen y PDF', imagen: 'imagen', pdf: 'PDF', enlace: 'enlace' }[mode];
+          const what = { ambos: 'imagen y PDF', imagen: 'imagen', pdf: 'PDF', texto: 'texto' }[mode];
           if (files.length && navigator.canShare && navigator.canShare({ files })) {
             try { await navigator.share({ files, text }); log(`${inv.number} a ${inv.client_name || 'contacto'} (${what})`); close(); return; }
             catch (e) { if (e.name === 'AbortError') return; }
@@ -691,7 +692,7 @@
           <div class="small"><span class="muted">Ganancia (sin ITBIS)</span><span class="num" style="color:${profit >= 0 ? 'var(--green)' : 'var(--red)'}">${money(profit)}</span></div>` : ''}
         </div>
         ${inv.notes ? `<p class="small" style="white-space:pre-wrap"><b>Notas:</b> ${esc(inv.notes)}</p>` : ''}
-        <p class="small muted" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Creada por ${esc(inv.created_by_name || '—')} · <button class="btn sm ghost" data-copy>${icon('link')}Copiar enlace para el cliente</button></p>`,
+        <p class="small muted">Creada por ${esc(inv.created_by_name || '—')}</p>`,
       buttons,
       onOpen: (d, close) => {
         $$('[data-status]', d).forEach((b) => (b.onclick = guard(async () => {
@@ -707,7 +708,6 @@
           if (location.hash.startsWith('#/facturas')) refresh(); else location.hash = '#/facturas';
           setTimeout(() => invoiceView(r.id), 300);
         });
-        $('[data-copy]', d).onclick = async () => { try { await navigator.clipboard.writeText(publicUrl(inv)); toast('Enlace copiado'); } catch (e) { prompt('Copia este enlace:', publicUrl(inv)); } };
       },
     });
   }
@@ -857,6 +857,7 @@
     ['Electricidad', '#f2b705', /el[eé]ctric|cable|breaker|planta|luz|inversor/i],
     ['Plomería', '#15aabf', /plomer|tuber|agua|bomba|cisterna|tinaco/i],
     ['Pintura', '#9c36b5', /pintur/i],
+    ['Construcción', '#8d5524', /construc|obra|remodel|ampliaci/i],
     ['Albañilería', '#e8590c', /alba[nñ]il|bloque|cemento|piso|cerámic/i],
     ['Impermeabilización', '#2f9e44', /impermeab|techo/i],
   ];
@@ -1420,7 +1421,8 @@
     const row = (u) => `
         <div class="item" data-id="${u.id}" style="${u.active ? '' : 'opacity:.55'}"><div class="avatar">${esc(initials(u.name))}</div>
           <div class="main"><div class="title">${esc(u.name)}</div><div class="sub">@${esc(u.username)}${u.phone ? ' · ' + esc(u.phone) : ''}${u.cedula ? ' · Céd. ' + esc(u.cedula) : ''}</div></div>
-          <div class="end">${roleBadge(u.role)}${u.active ? (u.has_password ? '' : '<span class="badge neutral">Invitado</span>') : '<span class="badge anulada">Desactivado</span>'}</div></div>`;
+          <div class="end">${u.segment ? segBadge(u.segment) : ''}${roleBadge(u.role)}${u.active ? (u.has_password ? '' : '<span class="badge neutral">No ha entrado</span>') : '<span class="badge anulada">Desactivado</span>'}</div>
+          ${u.active && u.role !== 'pendiente' ? `<button class="btn wa sm" data-access="${u.id}" title="Enviar acceso por WhatsApp">${icon('wa')}<span class="hide-mobile">Enviar acceso</span></button>` : ''}</div>`;
     main.innerHTML = `
       <div class="page-head"><div><h1>Usuarios</h1><div class="muted small">Cada persona entra con su usuario y queda registrado lo que hace</div></div>
         <div class="actions"><button class="btn wa" data-reg>${icon('wa')}Enviar enlace de registro</button><button class="btn primary" data-new>${icon('plus')}Nuevo usuario</button></div></div>
@@ -1432,16 +1434,21 @@
         <p><b>Gerente:</b> ve todos los módulos (facturas, ganancias, gastos, inventario, trabajos…). No gestiona usuarios.</p>
         <p style="margin-bottom:0"><b>Técnico:</b> solo ve sus <b>trabajos asignados</b>. Desde ahí genera la factura, la envía y la marca cobrada. No ve ganancias, costos ni gastos.</p>
       </div>
-      <p class="small muted">Con <b>Enviar enlace de registro</b> la persona llena sus datos y te llega aquí la solicitud. Con <b>Nuevo usuario</b> lo creas tú y le envías su acceso por WhatsApp.</p>`;
+      <p class="small muted">Para el personal de la empresa: crea la persona con <b>Nuevo usuario</b> y le llega por WhatsApp su enlace para entrar y crear su clave. Con el botón verde <b>Enviar acceso</b> de cada persona se lo vuelves a mandar cuando quieras (también sirve si olvidó la clave). Con <b>Enviar enlace de registro</b> la persona llena ella misma sus datos y te llega aquí la solicitud.</p>`;
     $('[data-new]', main).onclick = () => userEditor(null);
     $('[data-reg]', main).onclick = () => shareWhatsApp(fixDots(`Hola, para entrar a la app de ${state.settings.company_name || 'SEGEMAT'} llena tus datos en este enlace:\n${registerUrl()}\n\nCuando lo hagas, te asigno tu rol y ya puedes entrar.`));
-    $$('.item[data-id]', main).forEach((el) => (el.onclick = () => userEditor(users.find((u) => u.id === +el.dataset.id))));
+    $$('.item[data-id]', main).forEach((el) => (el.onclick = (e) => { if (e.target.closest('[data-access]')) return; userEditor(users.find((u) => u.id === +el.dataset.id)); }));
+    $$('[data-access]', main).forEach((b) => (b.onclick = guard(async () => {
+      const u = users.find((x) => x.id === +b.dataset.access);
+      const r = await api(`users/${u.id}/invite`, { method: 'POST' });
+      sendInvite(u, r.invite_token);
+    })));
   };
 
   const inviteUrl = (token) => `${location.origin}/#/bienvenida/${token}`;
   function inviteMessage(u, token) {
-    return fixDots(`Hola ${u.name.split(" ")[0]}, te creamos tu usuario en la app de ${state.settings.company_name || 'SEGEMAT'}.\n\n` +
-      `Tu usuario es: *${u.username}*\n\nEntra a este enlace para crear tu clave (vale por 7 días):\n${inviteUrl(token)}\n\n` +
+    return fixDots(`Hola ${u.name.split(" ")[0]}, este es tu acceso a la app de ${state.settings.company_name || 'SEGEMAT'}${u.role ? ` como ${ROLE_NAMES[u.role] || u.role}` : ''}.\n\n` +
+      `Tu usuario es: *${u.username}*\n\nEntra a este enlace para ${u.has_password ? 'crear una clave nueva' : 'crear tu clave'} (vale por 7 días):\n${inviteUrl(token)}\n\n` +
       `Luego puedes instalar la app en tu celular desde el menú del navegador ("Instalar aplicación" o "Agregar a pantalla de inicio").`);
   }
   function sendInvite(u, token) {
@@ -1482,7 +1489,7 @@
         if (!f.phone.trim() && !(await confirmBox('No pusiste teléfono. ¿Crear el usuario de todos modos? Podrás elegir el contacto en WhatsApp.', 'Crear'))) return false;
         const r = await api('users', { method: 'POST', body: f });
         toast('Usuario creado'); refresh();
-        setTimeout(() => sendInvite({ id: r.id, name: f.name, username: f.username.trim().toLowerCase(), phone: f.phone }, r.invite_token), 120);
+        setTimeout(() => sendInvite({ id: r.id, name: f.name, username: f.username.trim().toLowerCase(), phone: f.phone, role: f.role }, r.invite_token), 120);
       },
     });
     modal({
@@ -1492,6 +1499,7 @@
         ${u ? `<p class="small muted" style="margin:0">Usuario: <b>@${esc(u.username)}</b></p>` : field('Usuario (para entrar, sin espacios)', 'username', '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
         <div class="row">${field('Teléfono / WhatsApp', 'phone', u?.phone, 'tel', 'placeholder="809-000-0000"')}${field('Cédula', 'cedula', u?.cedula)}</div>
         <div class="row">${field('Correo', 'email', u?.email, 'email')}${field('Dirección', 'address', u?.address)}</div>
+        ${select('Segmento / especialidad (para asignarle trabajos)', 'segment', [['', 'Todos los segmentos'], ...SEGMENTS.map((x) => [x, x])], u?.segment)}
         ${u?.role === 'pendiente' ? `<p class="small" style="margin:0;color:var(--accent)"><b>Esta persona pidió acceso${u.created_at ? ' el ' + dateTimeFmt(u.created_at) : ''}.</b> Revisa sus datos, elige el rol y toca Guardar.</p>` : ''}
         ${select('Rol', 'role', [['tecnico', 'Técnico (solo sus trabajos asignados)'], ['gerente', 'Gerente (todos los módulos)'], ['admin', 'Administrador (todo, incluso usuarios)'], ...(u?.role === 'pendiente' ? [['pendiente', 'Sin rol todavía (en espera)']] : [])], u?.role === 'pendiente' ? 'tecnico' : (u?.role || 'tecnico'))}
         ${u ? field('Nueva clave (déjala vacía para no cambiarla)', 'password', '', 'password', 'autocomplete="new-password"')
@@ -1592,6 +1600,11 @@
 
   // ================= TRABAJOS ASIGNADOS =================
   const JOB_ST = { pendiente: 'Pendiente', en_atencion: 'En atención', resuelto: 'Resuelto' };
+  const SEGMENTS = ['Sheetrock (paneles de yeso)', 'Aire acondicionado', 'Plomería', 'Construcción', 'Electricidad', 'Pintura', 'Impermeabilización', 'Otros'];
+  const segShort = (s) => String(s || '').replace(' (paneles de yeso)', '');
+  const segColor = (s) => (s && s !== 'Otros' ? catColor(s) : OTHER_COLOR);
+  const segBadge = (s) => `<span class="badge seg"><span class="dot" style="--c:${segColor(s)}"></span>${esc(segShort(s))}</span>`;
+  const guessSegment = (text) => { const c = catOf(text); return c === 'Albañilería' ? 'Construcción' : SEGMENTS.includes(c) ? c : ''; };
   const utc = (s) => new Date(String(s).replace(' ', 'T') + 'Z');
   function ago(s, to) {
     if (!s) return '';
@@ -1610,11 +1623,12 @@
   };
   const jobBadge = (s) => `<span class="badge job-${s}">${JOB_ST[s] || s}</span>`;
 
-  let jobTab = 'abiertos', jobTech = '', jobSearch = '';
+  let jobTab = 'abiertos', jobTech = '', jobSearch = '', jobSeg = '';
   PAGES.trabajos = async (main) => {
     const staff = isStaff();
     const [rows, techs] = await Promise.all([api('jobs'), staff ? api('technicians') : Promise.resolve([])]);
-    const count = (s) => rows.filter((j) => (!jobTech || j.assigned_to == jobTech) && (s === 'abiertos' ? j.status !== 'resuelto' : s === 'todos' || j.status === s)).length;
+    const segOk = (j) => !jobSeg || (j.segment || 'Otros') === jobSeg;
+    const count = (s) => rows.filter((j) => segOk(j) && (!jobTech || j.assigned_to == jobTech) && (s === 'abiertos' ? j.status !== 'resuelto' : s === 'todos' || j.status === s)).length;
     const tabs = [['abiertos', 'Abiertos'], ['pendiente', 'Pendientes'], ['en_atencion', 'En atención'], ['resuelto', 'Resueltos'], ['todos', 'Todos']];
     main.innerHTML = `
       <div class="page-head"><div><h1>${staff ? 'Trabajos asignados' : 'Mis trabajos'}</h1><div class="muted small">${staff ? 'Crea un trabajo, asígnalo a un técnico y sigue su estado' : 'Los trabajos que te asignaron. Cambia el estado a medida que avanzas.'}</div></div>
@@ -1624,16 +1638,21 @@
         ${staff ? `<select data-tech style="max-width:220px"><option value="">Todos los técnicos</option>${techs.map((t) => `<option value="${t.id}" ${jobTech == t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : ''}
         <input class="search" type="search" placeholder="Buscar trabajo o cliente" value="${esc(jobSearch)}">
       </div>
+      <div class="toolbar map-filters">
+        <button class="chip ${!jobSeg ? 'active' : ''}" data-seg="">Todos los segmentos</button>
+        ${SEGMENTS.map((sg) => { const n = rows.filter((j) => (j.segment || 'Otros') === sg && j.status !== 'resuelto').length; return `<button class="chip ${jobSeg === sg ? 'active' : ''}" data-seg="${esc(sg)}"><span class="dot" style="--c:${segColor(sg)}"></span>${esc(segShort(sg))}${n ? ` (${n})` : ''}</button>`; }).join('')}
+      </div>
       <div class="card"><div class="list" id="job-list"></div></div>
       <p class="small muted">La <b>antigüedad</b> cuenta desde que se creó el trabajo: <span class="badge ok">menos de 1 día</span> <span class="badge pendiente">1 a 3 días</span> <span class="badge vencido">más de 3 días</span></p>`;
     const draw = () => {
       const q = jobSearch.toLowerCase();
-      const list = rows.filter((j) => (!jobTech || j.assigned_to == jobTech)
+      const list = rows.filter((j) => segOk(j) && (!jobTech || j.assigned_to == jobTech)
         && (jobTab === 'abiertos' ? j.status !== 'resuelto' : jobTab === 'todos' || j.status === jobTab)
         && (!q || `${j.title} ${j.client_name || ''} ${j.assigned_name || ''}`.toLowerCase().includes(q)));
       $('#job-list').innerHTML = list.length ? list.map((j) => `
         <div class="item" data-id="${j.id}"><div class="main">
             <div class="title">${j.priority === 'urgente' ? '<span class="badge vencido">Urgente</span> ' : ''}${esc(j.title)}</div>
+            <div style="margin:3px 0">${segBadge(j.segment || 'Otros')}</div>
             <div class="sub">${esc(j.client_name || 'Sin cliente')}${staff ? ' · ' + esc(j.assigned_name || 'Sin asignar') : ''} · creado ${dateTimeFmt(j.created_at)}</div></div>
           <div class="end">${jobBadge(j.status)}<span class="badge ${ageClass(j)}" title="Antigüedad">${j.status === 'resuelto' ? 'en ' + ago(j.created_at, j.resolved_at) : ago(j.created_at)}</span>
             ${j.invoice_number ? `<span class="badge ${j.invoice_status}">${esc(j.invoice_number)}</span>` : ''}</div></div>`).join('')
@@ -1642,9 +1661,10 @@
     };
     draw();
     $$('[data-jt]', main).forEach((b) => (b.onclick = () => { jobTab = b.dataset.jt; refresh(); }));
+    $$('[data-seg]', main).forEach((b) => (b.onclick = () => { jobSeg = b.dataset.seg; refresh(); }));
     const ts = $('[data-tech]', main); if (ts) ts.onchange = () => { jobTech = ts.value; refresh(); };
     $('.search', main).oninput = debounce((e) => { jobSearch = e.target.value; draw(); }, 120);
-    const nb = $('[data-new]', main); if (nb) nb.onclick = () => jobEditor(null);
+    const nb = $('[data-new]', main); if (nb) nb.onclick = () => jobEditor(null, jobSeg ? { segment: jobSeg } : {});
   };
 
   async function jobEditor(j, preset = {}) {
@@ -1654,10 +1674,11 @@
       title: j.id ? 'Editar trabajo' : 'Nuevo trabajo',
       body: `<div class="form">
         ${field('¿Qué hay que hacer?', 'title', j.title, 'text', 'required placeholder="ej.: Mantenimiento de aire 12,000 BTU"')}
+        ${select('Segmento', 'segment', [['', 'Elige el segmento…'], ...SEGMENTS.map((x) => [x, x])], j.segment)}
         <label class="field"><span>Cliente</span><div style="display:flex;gap:6px"><select name="client_id" style="flex:1"><option value="">Sin cliente</option>${clients.map((c) => `<option value="${c.id}" ${c.id == j.client_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
           <button type="button" class="btn" data-new-client>${icon('plus')}Nuevo cliente</button></div></label>
         <div class="row">
-          ${select('Asignar a', 'assigned_to', [['', 'Sin asignar'], ...techs.map((t) => [t.id, `${t.name} (${ROLE_NAMES[t.role]})`])], j.assigned_to)}
+          <label class="field"><span>Asignar a</span><select name="assigned_to"></select></label>
           ${select('Prioridad', 'priority', [['normal', 'Normal'], ['urgente', 'Urgente']], j.priority)}
           ${field('Fecha programada (opcional)', 'scheduled_date', j.scheduled_date, 'date')}
         </div>
@@ -1666,6 +1687,7 @@
       </div>`,
       buttons: [{ label: 'Cancelar' }, { label: j.id ? 'Guardar' : 'Crear trabajo', primary: true, onClick: async (d) => {
         const f = formData(d);
+        if (!f.segment) throw new Error('Elige el segmento del trabajo');
         if (j.id) await api('jobs/' + j.id, { method: 'PUT', body: f });
         else j.id = (await api('jobs', { method: 'POST', body: f })).id;
         toast('Trabajo guardado');
@@ -1674,6 +1696,17 @@
         setTimeout(() => jobView(j.id, tech && !j._editing ? tech : null), 300);
       } }],
       onOpen: (d) => {
+        // Técnicos del segmento primero; los demás aparecen aparte
+        const drawTechs = () => {
+          const seg = $('[name=segment]', d).value, cur = $('[name=assigned_to]', d).value || j.assigned_to || '';
+          const opt = (t) => `<option value="${t.id}" ${t.id == cur ? 'selected' : ''}>${esc(t.name)} (${ROLE_NAMES[t.role]}${t.segment ? ' · ' + esc(segShort(t.segment)) : ''})</option>`;
+          const match = techs.filter((t) => !seg || !t.segment || t.segment === seg), other = techs.filter((t) => !match.includes(t));
+          $('[name=assigned_to]', d).innerHTML = '<option value="">Sin asignar</option>' +
+            (seg ? `<optgroup label="${esc(segShort(seg))}">${match.map(opt).join('')}</optgroup>${other.length ? `<optgroup label="Otros segmentos">${other.map(opt).join('')}</optgroup>` : ''}` : techs.map(opt).join(''));
+        };
+        drawTechs();
+        $('[name=segment]', d).onchange = drawTechs;
+        $('[name=title]', d).addEventListener('change', (e) => { const sg = $('[name=segment]', d); if (!sg.value) { sg.value = guessSegment(e.target.value); drawTechs(); } });
         $('[data-new-client]', d).onclick = () => clientEditor(null, async (id) => {
           const list = await load('clients', true);
           $('[name=client_id]', d).innerHTML = '<option value="">Sin cliente</option>' + list.map((c) => `<option value="${c.id}" ${c.id == id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
@@ -1684,7 +1717,7 @@
 
   function jobMessage(j) {
     return fixDots(`Hola ${String(j.assigned_name || '').split(' ')[0]}, tienes un trabajo asignado en ${state.settings.company_name || 'SEGEMAT'}:\n\n` +
-      `*${j.title}*${j.priority === 'urgente' ? ' (URGENTE)' : ''}\n` +
+      `*${j.title}*${j.priority === 'urgente' ? ' (URGENTE)' : ''}\n` + (j.segment ? `Segmento: ${j.segment}\n` : '') +
       (j.client_name ? `Cliente: ${j.client_name}${j.client_phone ? ' · ' + j.client_phone : ''}\n` : '') +
       ((j.address || j.client_address) ? `Dirección: ${j.address || j.client_address}\n` : '') +
       (j.scheduled_date ? `Fecha: ${dateFmt(j.scheduled_date)}\n` : '') +
@@ -1716,7 +1749,7 @@
       title: j.title,
       wide: true,
       body: `
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${jobBadge(j.status)}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${segBadge(j.segment || 'Otros')}${jobBadge(j.status)}
           ${j.priority === 'urgente' ? '<span class="badge vencido">Urgente</span>' : ''}
           <span class="badge ${ageClass(j)}">Antigüedad: ${j.status === 'resuelto' ? 'se resolvió en ' + ago(j.created_at, j.resolved_at) : ago(j.created_at)}</span></div>
         <div class="toolbar"><span class="small muted">Cambiar estado:</span><div class="tabs">${Object.keys(JOB_ST).map((s) => `<button data-js="${s}" class="${j.status === s ? 'active' : ''}">${JOB_ST[s]}</button>`).join('')}</div></div>
@@ -1772,14 +1805,16 @@
       <li><b>Gerente:</b> ve todos los módulos (facturas, ganancias, gastos, inventario, trabajos…). No gestiona usuarios ni cambia los datos de la empresa.</li>
       <li><b>Técnico:</b> solo ve <b>sus trabajos asignados</b>. Desde cada trabajo puede generar la factura, enviarla por WhatsApp y marcarla cobrada. No ve ganancias, costos ni gastos.</li></ul>
       <p><b>Nuevo usuario:</b> la persona abre el enlace de registro, llena sus datos (nombre, cédula, teléfono, correo, dirección), crea su usuario y clave, y toca <b>Enviar solicitud</b>. Al administrador le aparece en <b>Usuarios → Solicitudes por aprobar</b> (y un aviso en Inicio). Ahí toca la solicitud, elige el rol y guarda.</p>
-      <p>El enlace de registro se comparte desde <b>Usuarios → Enviar enlace de registro</b>. El administrador también puede crear el usuario directamente con <b>Nuevo usuario</b> y enviarle su acceso por WhatsApp.</p>` },
+      <p><b>Personal de la empresa:</b> en <b>Usuarios → Nuevo usuario</b> escribe sus datos, su rol y su segmento, y toca <b>Crear y enviar acceso</b>: le llega por WhatsApp el enlace para entrar y crear su clave. En la lista, el botón verde <b>Enviar acceso</b> se lo vuelve a mandar cuando haga falta (también si olvidó la clave).</p>
+      <p>También puedes compartir <b>Usuarios → Enviar enlace de registro</b> para que la persona llene sus datos ella misma.</p>` },
     { id: 'trabajos', t: 'Trabajos asignados', roles: 'all', b: `
       <p>Cada trabajo tiene <b>fecha y hora de creación</b>, su <b>antigüedad</b> (cuánto tiempo lleva abierto) y un estado:</p>
       <ul><li><span class="badge job-pendiente">Pendiente</span>: todavía no se ha empezado.</li>
       <li><span class="badge job-en_atencion">En atención</span>: el técnico lo está trabajando.</li>
       <li><span class="badge job-resuelto">Resuelto</span>: terminado. Se guarda cuánto tardó.</li></ul>
       <p>La antigüedad cambia de color: <span class="badge ok">menos de 1 día</span> <span class="badge pendiente">1 a 3 días</span> <span class="badge vencido">más de 3 días</span>.</p>
-      <p><b>Administrador o gerente:</b> toca <b>Nuevo trabajo</b>, escribe qué hay que hacer, elige el cliente (o crea uno nuevo ahí mismo), elige el técnico y guarda. La app te ofrece avisarle al técnico por WhatsApp. Puedes filtrar por técnico y por estado.</p>
+      <p>Cada trabajo pertenece a un <b>segmento</b>: Sheetrock (paneles de yeso), Aire acondicionado, Plomería, Construcción, Electricidad, Pintura, Impermeabilización u Otros. Arriba de la lista hay botones para ver solo un segmento.</p>
+      <p><b>Administrador o gerente:</b> toca <b>Nuevo trabajo</b>, escribe qué hay que hacer, elige el segmento (al elegirlo salen primero los técnicos de ese segmento), elige el cliente (o crea uno nuevo ahí mismo), elige el técnico y guarda. La app te ofrece avisarle al técnico por WhatsApp. Puedes filtrar por técnico y por estado.</p>
       <p><b>Técnico:</b> abre el trabajo y toca <b>En atención</b> cuando llegues y <b>Resuelto</b> al terminar. Escribe en las <b>Notas del técnico</b> lo que hiciste. Tienes botones para llamar o escribir al cliente y para abrir <b>Waze</b>.</p>
       <p><b>Facturar el trabajo:</b> dentro del trabajo toca <b>Generar factura</b>, agrega los servicios y materiales y crea la factura. Luego puedes enviarla por WhatsApp y marcarla <b>Cobrada</b> cuando te paguen.</p>` },
     { id: 'facturas', t: 'Facturas y cotizaciones', roles: 'staff', b: `
@@ -1792,7 +1827,7 @@
       <ul><li><b>Imagen y PDF:</b> el cliente ve la factura directo en el chat y además le llega el PDF adjunto. (Recomendado)</li>
       <li><b>Solo imagen:</b> una foto de la factura que se ve en el mensaje.</li>
       <li><b>Solo PDF:</b> el documento adjunto.</li>
-      <li><b>Solo mensaje con enlace:</b> un texto con el total y un enlace donde el cliente la ve y la descarga.</li></ul>
+      <li><b>Solo mensaje de texto:</b> el detalle y el total escritos, sin archivos.</li></ul>
       <p>En el celular se abre la lista para compartir: elige <b>WhatsApp</b> y el contacto. En la computadora, los archivos se descargan y se abre WhatsApp Web: arrastra los archivos al chat (o usa <b>Copiar imagen</b> y pégala con Ctrl+V).</p>` },
     { id: 'clientes', t: 'Clientes y mapa', roles: 'staff', b: `
       <ul><li><b>Nuevo cliente:</b> solo el nombre es obligatorio; cédula, dirección y lo demás son opcionales. Puedes crear un cliente desde facturas, cotizaciones, mantenimientos, trabajos y ofertas.</li>

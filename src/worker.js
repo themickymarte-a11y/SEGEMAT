@@ -449,9 +449,9 @@ async function jobs(req, env, user, id) {
     if (!staff) return err('Solo el administrador o el gerente pueden crear trabajos', 403);
     if (!str(body.title)) return err('Escribe qué trabajo hay que hacer');
     const res = await env.DB.prepare(
-      `INSERT INTO jobs (title, description, client_id, address, assigned_to, priority, scheduled_date, created_by) VALUES (?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO jobs (title, description, client_id, address, assigned_to, priority, scheduled_date, created_by, segment) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`
     ).bind(str(body.title, 200), str(body.description), body.client_id ? num(body.client_id) : null, str(body.address),
-      assigned, body.priority === 'urgente' ? 'urgente' : 'normal', str(body.scheduled_date), user.id).first();
+      assigned, body.priority === 'urgente' ? 'urgente' : 'normal', str(body.scheduled_date), user.id, str(body.segment, 60)).first();
     const j = await getJob(res.id);
     await logActivity(env, user, 'creó', 'trabajo', res.id, `${j.title}${j.assigned_name ? ' → ' + j.assigned_name : ''}`);
     return json({ id: res.id }, 201);
@@ -469,6 +469,7 @@ async function jobs(req, env, user, id) {
       if (body.assigned_to !== undefined) set('assigned_to', assigned);
       if (body.priority !== undefined) set('priority', body.priority === 'urgente' ? 'urgente' : 'normal');
       if (body.scheduled_date !== undefined) set('scheduled_date', str(body.scheduled_date));
+      if (body.segment !== undefined) set('segment', str(body.segment, 60));
     }
     if (body.tech_notes !== undefined) set('tech_notes', str(body.tech_notes));
     let statusChange = '';
@@ -600,7 +601,7 @@ async function users(req, env, user, id, action) {
   if (user.role !== 'admin') return err('Solo un administrador puede gestionar usuarios', 403);
   if (req.method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT id, username, name, phone, cedula, email, address, role, active, created_at, password_hash != '!' AS has_password FROM users ORDER BY name`
+      `SELECT id, username, name, phone, cedula, email, address, segment, role, active, created_at, password_hash != '!' AS has_password FROM users ORDER BY name`
     ).all();
     return json(results);
   }
@@ -624,8 +625,8 @@ async function users(req, env, user, id, action) {
     if (exists) return err('Ese usuario ya existe');
     const token = randomToken(20);
     const res = await env.DB.prepare(
-      `INSERT INTO users (username, name, phone, cedula, email, address, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
-    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300),
+      `INSERT INTO users (username, name, phone, cedula, email, address, segment, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
+    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), str(body.segment, 60),
       body.password ? await hashPassword(String(body.password)) : '!', role, token).first();
     await logActivity(env, user, 'creó', 'usuario', res.id, `${username} (${ROLE_NAMES[role]})`);
     return json({ id: res.id, invite_token: token }, 201);
@@ -636,8 +637,8 @@ async function users(req, env, user, id, action) {
     const active = body.active === false || body.active === 0 ? 0 : 1;
     if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
     const keep = (k, max) => (body[k] !== undefined ? str(body[k], max) : target[k]);
-    await env.DB.prepare('UPDATE users SET name = ?, phone = ?, cedula = ?, email = ?, address = ?, role = ?, active = ? WHERE id = ?')
-      .bind(str(body.name) || target.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), role, active, id).run();
+    await env.DB.prepare('UPDATE users SET name = ?, phone = ?, cedula = ?, email = ?, address = ?, segment = ?, role = ?, active = ? WHERE id = ?')
+      .bind(str(body.name) || target.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), keep('segment', 60), role, active, id).run();
     if (role !== target.role) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
     if (body.password) {
       if (String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
@@ -664,14 +665,6 @@ async function api(req, env) {
   }
 
   // Públicos
-  if (resource === 'public' && id === 'invoice' && action) {
-    const row = await env.DB.prepare('SELECT id FROM invoices WHERE public_token = ?').bind(action).first();
-    if (!row) return err('No encontrada', 404);
-    const inv = await loadInvoice(env, row.id);
-    for (const it of inv.items) delete it.unit_cost;
-    delete inv.cost_total; delete inv.created_by; delete inv.created_by_name;
-    return json({ invoice: inv, settings: await getSettings(env) });
-  }
   if (resource === 'setup') {
     const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
     if (req.method === 'GET') return json({ needsSetup: count.n === 0 });
@@ -699,8 +692,8 @@ async function api(req, env) {
     if (waiting.n >= 30) return err('Hay muchas solicitudes esperando. Pide al administrador que revise las que ya llegaron.', 429);
     if (await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first()) return err('Ese usuario ya existe, elige otro');
     const res = await env.DB.prepare(
-      `INSERT INTO users (username, name, phone, cedula, email, address, password_hash, role) VALUES (?,?,?,?,?,?,?,'pendiente') RETURNING id`
-    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), await hashPassword(String(body.password))).first();
+      `INSERT INTO users (username, name, phone, cedula, email, address, segment, password_hash, role) VALUES (?,?,?,?,?,?,?,?,'pendiente') RETURNING id`
+    ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), str(body.segment, 60), await hashPassword(String(body.password))).first();
     const nu = { id: res.id, name: str(body.name) };
     await logActivity(env, nu, 'solicitó acceso', 'usuario', res.id, `${username} · espera que le asignen un rol`);
     const token = await createSession(env, res.id);
@@ -800,7 +793,7 @@ async function api(req, env) {
       return jobs(req, env, user, id);
     case 'technicians': {
       // Personas a las que se les puede asignar un trabajo
-      const { results } = await env.DB.prepare(`SELECT id, name, role, phone FROM users WHERE active = 1 AND role IN ('tecnico','gerente','admin') ORDER BY CASE role WHEN 'tecnico' THEN 0 ELSE 1 END, name`).all();
+      const { results } = await env.DB.prepare(`SELECT id, name, role, phone, segment FROM users WHERE active = 1 AND role IN ('tecnico','gerente','admin') ORDER BY CASE role WHEN 'tecnico' THEN 0 ELSE 1 END, name`).all();
       return json(results);
     }
     case 'map': {

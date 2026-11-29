@@ -294,3 +294,5 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .check.opt { align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
 .check.opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 @media (max-width: 760px) { .share-grid { grid-template-columns: 1fr; } .share-prev { max-height: 38vh; } }
+.badge.seg { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-2); color: var(--text); }
+.badge.seg .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }

@@ -161,6 +161,8 @@ export const UPGRADES = [
   'ALTER TABLE users ADD COLUMN email TEXT',
   'ALTER TABLE users ADD COLUMN address TEXT',
   'ALTER TABLE invoices ADD COLUMN job_id INTEGER',
+  'ALTER TABLE jobs ADD COLUMN segment TEXT',
+  'ALTER TABLE users ADD COLUMN segment TEXT',
   // El antiguo rol "empleado" pasa a ser "gerente" (veía todos los módulos)
   "UPDATE users SET role = 'gerente' WHERE role = 'empleado'",
   'ALTER TABLE users ADD COLUMN phone TEXT',
