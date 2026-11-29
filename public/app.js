@@ -271,7 +271,7 @@
           ${field('Clave (mínimo 6 caracteres)', 'password', '', 'password', 'required minlength="6" autocomplete="new-password"')}
           <button class="btn primary block">Crear y entrar</button>` : `
           <h2 style="text-align:center">Iniciar sesión</h2>
-          ${field('Usuario', 'username', '', 'text', 'required autocapitalize="none" autocomplete="username"')}
+          ${field('Usuario, correo o celular', 'username', '', 'text', 'required autocapitalize="none" autocomplete="username"')}
           ${field('Clave', 'password', '', 'password', 'required autocomplete="current-password"')}
           <button class="btn primary block">Entrar</button>
           <p class="small" style="color:#9b988f;text-align:center;margin:4px 0 0">¿Eres nuevo? <a href="#/registro" data-register style="color:#f0c24b">Solicitar acceso</a></p>`}
@@ -1869,7 +1869,7 @@
   // ================= INSTRUCTIVO =================
   const GUIDE = [
     { id: 'inicio', t: 'Primeros pasos', roles: 'all', b: `
-      <p>Entra con tu <b>usuario</b> y tu <b>clave</b>. La app funciona en el celular, la tableta y la computadora.</p>
+      <p>Entra con tu <b>usuario</b>, tu <b>correo</b> o tu <b>celular</b>, y tu <b>clave</b>. La app funciona en el celular, la tableta y la computadora.</p>
       <ul><li><b>Instalar en el celular:</b> abre la app en Chrome (Android) o Safari (iPhone), toca el menú y elige "Instalar aplicación" o "Agregar a pantalla de inicio". También está en <b>Ajustes → Instalar la app</b>.</li>
       <li><b>Modo claro u oscuro:</b> en Ajustes o con el botón de la luna/sol arriba.</li>
       <li><b>Menú:</b> en la computadora está a la izquierda; en el celular, abajo (toca <b>Más</b> para ver todo).</li>

@@ -687,6 +687,18 @@ async function getSettings(env) {
   return s;
 }
 
+// El celular y el correo sirven para entrar: no pueden repetirse entre usuarios
+async function checkUnique(env, phone, email, exceptId) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  const mail = String(email || '').trim().toLowerCase();
+  if (!digits && !mail) return;
+  const { results } = await env.DB.prepare('SELECT id, name, phone, email FROM users WHERE id != ?').bind(exceptId || 0).all();
+  for (const x of results) {
+    if (digits.length >= 7 && String(x.phone || '').replace(/\D/g, '').slice(-10) === digits) throw new HttpError(400, `Ese celular ya lo tiene ${x.name}`);
+    if (mail && String(x.email || '').toLowerCase() === mail) throw new HttpError(400, `Ese correo ya lo tiene ${x.name}`);
+  }
+}
+
 async function users(req, env, user, id, action) {
   if (user.role !== 'admin') return err('Solo un administrador puede gestionar usuarios', 403);
   if (req.method === 'GET') {
@@ -713,6 +725,7 @@ async function users(req, env, user, id, action) {
     if (body.password && String(body.password).length < 6) return err('La clave debe tener al menos 6 caracteres');
     const exists = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
     if (exists) return err('Ese usuario ya existe');
+    await checkUnique(env, body.phone, body.email);
     const token = randomToken(20);
     const res = await env.DB.prepare(
       `INSERT INTO users (username, name, phone, cedula, email, address, segment, password_hash, role, invite_token, invite_expires) VALUES (?,?,?,?,?,?,?,?,?,?, datetime('now', '+7 days')) RETURNING id`
@@ -727,6 +740,7 @@ async function users(req, env, user, id, action) {
     const active = body.active === false || body.active === 0 ? 0 : 1;
     if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
     const keep = (k, max) => (body[k] !== undefined ? str(body[k], max) : target[k]);
+    await checkUnique(env, keep('phone', 40), keep('email', 120), target.id);
     await env.DB.prepare('UPDATE users SET name = ?, phone = ?, cedula = ?, email = ?, address = ?, segment = ?, role = ?, active = ? WHERE id = ?')
       .bind(str(body.name) || target.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), keep('segment', 60), role, active, id).run();
     if (role !== target.role) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
@@ -785,6 +799,7 @@ async function api(req, env) {
     const waiting = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente'`).first();
     if (waiting.n >= 30) return err('Hay muchas solicitudes esperando. Pide al administrador que revise las que ya llegaron.', 429);
     if (await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first()) return err('Ese usuario ya existe, elige otro');
+    await checkUnique(env, body.phone, body.email);
     const res = await env.DB.prepare(
       `INSERT INTO users (username, name, phone, cedula, email, address, segment, password_hash, role) VALUES (?,?,?,?,?,?,?,?,'pendiente') RETURNING id`
     ).bind(username, str(body.name), str(body.phone, 40), str(body.cedula, 40), str(body.email, 120), str(body.address, 300), str(body.segment, 60), await hashPassword(String(body.password))).first();
@@ -814,8 +829,21 @@ async function api(req, env) {
     const ip = req.headers.get('cf-connecting-ip') || 'local';
     const fails = await env.DB.prepare(`SELECT COALESCE(SUM(key LIKE 'u:%'),0) AS byUser, COALESCE(SUM(key LIKE 'ip:%'),0) AS byIp FROM login_fails WHERE key IN (?, ?) AND at > datetime('now', '-15 minutes')`).bind('u:' + uname, 'ip:' + ip).first();
     if (fails.byUser >= 8 || fails.byIp >= 25) return err('Demasiados intentos fallidos. Espera 15 minutos y vuelve a intentar.', 429);
-    const u = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
-    if (!u || !u.active || !(await verifyPassword(String(body.password || ''), u.password_hash))) {
+    // Se puede entrar con el usuario, el correo o el celular
+    let candidates = [];
+    const byUser = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
+    if (byUser) candidates = [byUser];
+    else if (uname.includes('@')) candidates = (await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 5').bind(uname).all()).results;
+    else {
+      const digits = uname.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        const { results } = await env.DB.prepare(`SELECT * FROM users WHERE phone IS NOT NULL AND phone != ''`).all();
+        candidates = results.filter((x) => String(x.phone).replace(/\D/g, '').slice(-10) === digits.slice(-10)).slice(0, 5);
+      }
+    }
+    let u = null;
+    for (const c of candidates) if (c.active && (await verifyPassword(String(body.password || ''), c.password_hash))) { u = c; break; }
+    if (!u) {
       await env.DB.batch([
         env.DB.prepare('INSERT INTO login_fails (key) VALUES (?), (?)').bind('u:' + uname, 'ip:' + ip),
         env.DB.prepare(`DELETE FROM login_fails WHERE at < datetime('now', '-1 day')`),
