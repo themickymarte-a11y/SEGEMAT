@@ -154,18 +154,41 @@
   const hideInstall = () => $$('[data-install]').forEach((b) => b.classList.add('hidden'));
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
   window.addEventListener('appinstalled', () => { installEvt = null; hideInstall(); toast('¡App instalada! Ya la tienes en tu pantalla de inicio o escritorio.'); });
+  // iPhone: Apple no deja instalar con un toque; se muestra una guía corta que apunta al botón Compartir
+  function iosInstallTip() {
+    $('.ios-tip')?.remove();
+    const share = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>';
+    const addHome = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>';
+    const el = document.createElement('div');
+    el.className = 'ios-tip';
+    el.innerHTML = `<div class="ios-arrow up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M8 7h9v9"/></svg></div>
+      <div class="ios-box"><button type="button" class="ios-x" aria-label="Cerrar">${icon('x')}</button>
+        <img src="/icons/icon-192.png" alt="" class="ios-logo"><b>Instalar SEGEMAT en 2 toques</b>
+        <div class="ios-step"><span class="ios-ic">${share}</span><span>Toca <b>Compartir</b> en la barra de Safari (arriba a la derecha o abajo en el centro)</span></div>
+        <div class="ios-step"><span class="ios-ic">${addHome}</span><span>Toca <b>Agregar a pantalla de inicio</b> y luego <b>Agregar</b></span></div>
+        <div class="small muted">Apple no permite que las páginas se instalen solas en iPhone; en Android y computadora se instala directo.</div></div>
+      <div class="ios-arrow down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></div>`;
+    document.body.appendChild(el);
+    const close = () => el.remove();
+    el.onclick = (e) => { if (e.target === el || e.target.closest('.ios-x')) close(); };
+    setTimeout(close, 30000);
+  }
   async function installApp() {
+    const ua = navigator.userAgent;
+    const ios = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    if (ios) return iosInstallTip();
+    // Chrome/Edge a veces tarda un poco en dejar instalar: esperamos un momento
+    if (!installEvt) await new Promise((res) => { const t = setTimeout(res, 2500); window.addEventListener('beforeinstallprompt', () => { clearTimeout(t); setTimeout(res, 50); }, { once: true }); });
     if (installEvt) {
       installEvt.prompt();
       const r = await installEvt.userChoice; installEvt = null;
       if (r.outcome === 'accepted') hideInstall();
       return;
     }
-    const ua = navigator.userAgent;
-    const dev = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1) ? 'iphone' : /android/i.test(ua) ? 'android' : 'pc';
+    const dev = /android/i.test(ua) ? 'android' : 'pc';
     const steps = {
       android: '<ol><li>Abre la app en <b>Chrome</b>.</li><li>Toca el menú de los <b>tres puntos</b> (arriba a la derecha).</li><li>Toca <b>"Instalar aplicación"</b> o <b>"Agregar a pantalla principal"</b>.</li><li>Confirma. El ícono de SEGEMAT aparece con tus otras apps.</li></ol>',
-      iphone: '<ol><li>Abre la app en <b>Safari</b> (en otro navegador no se puede).</li><li>Toca el botón <b>Compartir</b> (el cuadro con la flecha hacia arriba).</li><li>Baja y toca <b>"Agregar a pantalla de inicio"</b>.</li><li>Toca <b>Agregar</b>. El ícono de SEGEMAT aparece en tu pantalla.</li></ol>',
+      iphone: '<ol><li>Abre la app en <b>Safari</b>.</li><li>Toca el botón <b>Compartir</b> (el cuadro con la flecha hacia arriba).</li><li>Baja y toca <b>"Agregar a pantalla de inicio"</b>.</li><li>Toca <b>Agregar</b>. El ícono de SEGEMAT aparece en tu pantalla.</li></ol>',
       pc: '<ol><li>Abre la app en <b>Chrome</b> o <b>Edge</b>.</li><li>Haz clic en el ícono de <b>instalar</b> (una pantalla con una flecha) a la derecha de la barra de direcciones, o en el menú <b>⋮ → "Instalar SEGEMAT"</b>. En Edge: <b>… → Aplicaciones → Instalar este sitio como aplicación</b>.</li><li>Confirma. Queda en el escritorio y en el menú de inicio, y se abre en su propia ventana.</li></ol>',
     };
     const names = { android: 'Android', iphone: 'iPhone / iPad', pc: 'Computadora' };
