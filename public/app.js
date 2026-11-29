@@ -144,18 +144,38 @@
   const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % 3]);
 
   let installEvt = null;
-  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; $$('[data-install]').forEach((b) => b.classList.remove('hidden')); });
+  // Ya instalada (abierta como app): no mostrar los botones de instalar
+  const isInstalled = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const installBtn = (cls = '') => isInstalled() ? '' : `<button type="button" class="btn ${cls}" data-install>${icon('download')}<span>Instalar la app en este equipo</span></button>`;
+  const hideInstall = () => $$('[data-install]').forEach((b) => b.classList.add('hidden'));
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+  window.addEventListener('appinstalled', () => { installEvt = null; hideInstall(); toast('¡App instalada! Ya la tienes en tu pantalla de inicio o escritorio.'); });
   async function installApp() {
-    if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; $$('[data-install]').forEach((b) => b.classList.add('hidden')); return; }
-    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    if (installEvt) {
+      installEvt.prompt();
+      const r = await installEvt.userChoice; installEvt = null;
+      if (r.outcome === 'accepted') hideInstall();
+      return;
+    }
+    const ua = navigator.userAgent;
+    const dev = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1) ? 'iphone' : /android/i.test(ua) ? 'android' : 'pc';
+    const steps = {
+      android: '<ol><li>Abre la app en <b>Chrome</b>.</li><li>Toca el menú de los <b>tres puntos</b> (arriba a la derecha).</li><li>Toca <b>"Instalar aplicación"</b> o <b>"Agregar a pantalla principal"</b>.</li><li>Confirma. El ícono de SEGEMAT aparece con tus otras apps.</li></ol>',
+      iphone: '<ol><li>Abre la app en <b>Safari</b> (en otro navegador no se puede).</li><li>Toca el botón <b>Compartir</b> (el cuadro con la flecha hacia arriba).</li><li>Baja y toca <b>"Agregar a pantalla de inicio"</b>.</li><li>Toca <b>Agregar</b>. El ícono de SEGEMAT aparece en tu pantalla.</li></ol>',
+      pc: '<ol><li>Abre la app en <b>Chrome</b> o <b>Edge</b>.</li><li>Haz clic en el ícono de <b>instalar</b> (una pantalla con una flecha) a la derecha de la barra de direcciones, o en el menú <b>⋮ → "Instalar SEGEMAT"</b>. En Edge: <b>… → Aplicaciones → Instalar este sitio como aplicación</b>.</li><li>Confirma. Queda en el escritorio y en el menú de inicio, y se abre en su propia ventana.</li></ol>',
+    };
+    const names = { android: 'Android', iphone: 'iPhone / iPad', pc: 'Computadora' };
     modal({
       title: 'Instalar la app',
-      body: ios
-        ? '<p>En el iPhone o iPad, abre esta página en <b>Safari</b>, toca el botón <b>Compartir</b> (el cuadro con la flecha hacia arriba) y elige <b>"Agregar a pantalla de inicio"</b>.</p>'
-        : '<p>En Android abre el menú de Chrome (los tres puntos) y toca <b>"Instalar aplicación"</b> o <b>"Agregar a pantalla principal"</b>.</p><p>En la computadora, en Chrome o Edge, haz clic en el ícono de instalar que aparece a la derecha de la barra de direcciones.</p>',
+      body: `<div class="tabs" style="margin-bottom:12px">${Object.keys(steps).map((k) => `<button type="button" data-dev="${k}" class="${k === dev ? 'active' : ''}">${names[k]}</button>`).join('')}</div>
+        <div data-steps class="guide-body" style="padding:0">${steps[dev]}</div>
+        <p class="small muted" style="margin-bottom:0">La app instalada se abre como cualquier otra, sin la barra del navegador, y se actualiza sola.</p>`,
       buttons: [{ label: 'Entendido', primary: true }],
+      onOpen: (d) => $$('[data-dev]', d).forEach((b) => (b.onclick = () => { $$('[data-dev]', d).forEach((x) => x.classList.toggle('active', x === b)); $('[data-steps]', d).innerHTML = steps[b.dataset.dev]; })),
     });
   }
+  // Conecta todos los botones de instalar que haya en pantalla
+  const bindInstall = () => $$('[data-install]').forEach((b) => (b.onclick = installApp));
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 
   // ================= diálogos =================
@@ -276,6 +296,7 @@
           <button class="btn primary block">Entrar</button>
           <p class="small" style="color:#9b988f;text-align:center;margin:4px 0 0">¿Eres nuevo? <a href="#/registro" data-register style="color:#f0c24b">Solicitar acceso</a></p>`}
       </form></div>`;
+    $('.auth form').insertAdjacentHTML('beforeend', installBtn('ghost block install-auth')); bindInstall();
     const rl = $('[data-register]'); if (rl) rl.onclick = (e) => { e.preventDefault(); history.replaceState(null, '', '#/registro'); renderRegister(); };
     $('.auth form').onsubmit = guard(async (e) => {
       e.preventDefault();
@@ -303,7 +324,9 @@
         <div class="row">${field('Clave (mínimo 6)', 'password', '', 'password', 'required minlength="6" autocomplete="new-password"')}${field('Repite la clave', 'password2', '', 'password', 'required minlength="6" autocomplete="new-password"')}</div>
         <button class="btn primary block">Enviar solicitud</button>
         <a class="small" href="/" style="color:#9b988f;text-align:center">Ya tengo usuario: iniciar sesión</a>
+        ${installBtn('ghost block install-auth')}
       </form></div>`;
+    bindInstall();
     $('.auth form').onsubmit = guard(async (e) => {
       e.preventDefault();
       const f = formData(e.target);
@@ -361,7 +384,7 @@
           <nav class="nav">${NAV.map((n) => n === 'sep' ? (isStaff() ? '<div class="sep"></div>' : '') : !canSee(n[0]) ? '' :
             `<a href="#/${n[0]}" data-route="${n[0]}">${icon(n[2])}<span>${n[1]}</span></a>`).join('')}</nav>
           <div class="foot">
-            <button class="btn ghost hidden" data-install style="justify-content:flex-start">${icon('download')}<span>Instalar app</span></button>
+            ${isInstalled() ? '' : `<button class="btn ghost" data-install style="justify-content:flex-start">${icon('download')}<span>Instalar la app</span></button>`}
             <button class="btn ghost" data-theme-btn style="justify-content:flex-start">${themeBtnInner()}</button>
             <div class="user-chip"><div class="avatar">${esc(initials(u.name))}</div><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(u.name)}</div><div class="small muted">${ROLE_NAMES[u.role] || u.role}</div></div>
               <button class="btn ghost icon" data-logout title="Cerrar sesión" aria-label="Cerrar sesión">${icon('out')}</button></div>
@@ -369,6 +392,7 @@
         </aside>
         <div>
           <header class="topbar"><button class="btn ghost icon" data-menu aria-label="Menú">${icon('menu')}</button><img src="/icons/icon-192.png" alt=""><b>SEGEMAT</b>
+            ${isInstalled() ? '' : `<button class="btn ghost icon topbar-install" data-install aria-label="Instalar la app" title="Instalar la app">${icon('download')}</button>`}
             <button class="btn ghost icon" data-theme-quick aria-label="Cambiar tema">${icon('auto')}</button></header>
           <main id="main"></main>
         </div>
@@ -384,8 +408,7 @@
           <button data-menu>${icon('more')}Más</button>`}
         </nav>
       </div>`;
-    if (installEvt) $$('[data-install]').forEach((b) => b.classList.remove('hidden'));
-    $$('[data-install]').forEach((b) => (b.onclick = installApp));
+    bindInstall();
     $$('[data-theme-btn]').forEach((b) => (b.onclick = cycleTheme));
     $('[data-theme-quick]').onclick = () => { cycleTheme(); toast('Tema: ' + themeName[currentTheme()]); };
     $('[data-logout]').onclick = guard(async () => { await api('logout', { method: 'POST' }); state.user = null; state.cache = {}; renderAuth(); });
@@ -1648,7 +1671,7 @@
       title: u ? `Editar a ${u.name}` : 'Nuevo usuario',
       body: `<div class="form">
         ${field('Nombre completo', 'name', u?.name, 'text', 'required')}
-        ${u ? `<p class="small muted" style="margin:0">Usuario: <b>@${esc(u.username)}</b></p>` : field('Usuario (para entrar, sin espacios)', 'username', '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
+        ${field('Usuario (para entrar, sin espacios)', 'username', u?.username || '', 'text', 'required autocapitalize="none" placeholder="ej.: juan"')}
         <div class="row">${field('Teléfono / WhatsApp', 'phone', u?.phone, 'tel', 'placeholder="809-000-0000"')}${field('Cédula', 'cedula', u?.cedula)}</div>
         <div class="row">${field('Correo', 'email', u?.email, 'email')}${field('Dirección', 'address', u?.address)}</div>
         ${select('Segmento / especialidad (para asignarle trabajos)', 'segment', [['', 'Todos los segmentos'], ...SEGMENTS.map((x) => [x, x])], u?.segment)}
@@ -1948,10 +1971,12 @@
   const GUIDE = [
     { id: 'inicio', t: 'Primeros pasos', roles: 'all', b: `
       <p>Entra con tu <b>usuario</b>, tu <b>correo</b> o tu <b>celular</b>, y tu <b>clave</b>. La app funciona en el celular, la tableta y la computadora.</p>
-      <ul><li><b>Instalar en el celular:</b> abre la app en Chrome (Android) o Safari (iPhone), toca el menú y elige "Instalar aplicación" o "Agregar a pantalla de inicio". También está en <b>Ajustes → Instalar la app</b>.</li>
+      <ul><li><b>Instalar la app:</b> toca <b>Instalar la app</b> en la pantalla de entrada, en el menú, en el ícono de descarga de arriba (en el celular) o en Ajustes. Funciona en Android, iPhone y computadora. Si el equipo no la instala directo, te salen los pasos.</li>
+      <li><b>Instalar en el celular a mano:</b> abre la app en Chrome (Android) o Safari (iPhone), toca el menú y elige "Instalar aplicación" o "Agregar a pantalla de inicio". También está en <b>Ajustes → Instalar la app</b>.</li>
       <li><b>Modo claro u oscuro:</b> en Ajustes o con el botón de la luna/sol arriba.</li>
       <li><b>Menú:</b> en la computadora está a la izquierda; en el celular, abajo (toca <b>Más</b> para ver todo).</li>
-      <li><b>Cambiar tu clave:</b> Ajustes → Mi clave.</li>
+      <li><b>Cambiar tu clave:</b> Ajustes → Cambiar mi clave (pones la actual y dos veces la nueva). En <b>Ajustes → Mis datos</b> cambias tu nombre, celular, correo y dirección.</li>
+      <li><b>Administrador:</b> en <b>Usuarios</b> toca cualquier persona para cambiar su nombre, usuario, celular, cédula, correo, dirección, segmento, rol, ponerle una clave nueva o desactivarla.</li>
       <li><b>Seguridad:</b> si alguien pone mal la clave 8 veces seguidas, ese usuario queda bloqueado 15 minutos. Si olvidaste la clave, pide al administrador que te mande <b>Enviar acceso</b>.</li></ul>` },
     { id: 'roles', t: 'Usuarios y roles', roles: 'all', b: `
       <ul><li><b>Administrador:</b> ve y hace todo: usuarios, roles, datos de la empresa y eliminar.</li>
@@ -2199,11 +2224,17 @@
           <div class="form">
             <div class="tabs">${THEMES.map((t) => `<button data-set-theme="${t}" class="${currentTheme() === t ? 'active' : ''}">${themeName[t]}</button>`).join('')}</div>
             <p class="small muted" style="margin:0">"Automático" usa el modo del celular o la computadora.</p>
-            <button class="btn" data-install-any>${icon('download')}Instalar la app en este equipo</button>
+            ${isInstalled() ? '<p class="small" style="margin:0;color:var(--green)">✓ Ya estás usando la app instalada.</p>' : `<button class="btn" data-install-any>${icon('download')}Instalar la app en este equipo</button>`}
           </div></div>
-        <div class="card pad"><h2 style="margin-bottom:12px">Mi clave</h2>
-          <form class="form" data-pass>${field('Clave actual', 'current', '', 'password', 'autocomplete="current-password" required')}${field('Clave nueva', 'password', '', 'password', 'autocomplete="new-password" minlength="6" required')}
-          <button class="btn">Cambiar clave</button></form></div>
+        <div class="card pad"><h2 style="margin-bottom:12px">Cambiar mi clave</h2>
+          <form class="form" data-pass>${field('Clave actual', 'current', '', 'password', 'autocomplete="current-password" required')}${field('Clave nueva (mínimo 6)', 'password', '', 'password', 'autocomplete="new-password" minlength="6" required')}${field('Repite la clave nueva', 'password2', '', 'password', 'autocomplete="new-password" minlength="6" required')}
+          <button class="btn primary">Cambiar clave</button>
+          <p class="small muted" style="margin:0">¿No recuerdas tu clave actual? Pide al administrador que te mande <b>Enviar acceso</b> o que te ponga una nueva.</p></form></div>
+        <div class="card pad"><h2 style="margin-bottom:4px">Mis datos</h2><p class="small muted" style="margin:0 0 12px">Usuario: <b>@${esc(state.user.username)}</b> · ${ROLE_NAMES[state.user.role] || ''}. Puedes entrar con tu usuario, tu correo o tu celular.</p>
+          <form class="form" data-profile>${field('Nombre completo', 'name', state.user.name, 'text', 'required')}
+            <div class="row">${field('Celular', 'phone', state.user.phone, 'tel')}${field('Correo', 'email', state.user.email, 'email')}</div>
+            ${field('Dirección', 'address', state.user.address)}
+            <button class="btn">Guardar mis datos</button></form></div>
       </div>
       <div class="card pad ${isStaff() ? '' : 'hidden'}" style="margin-top:14px"><h2 style="margin-bottom:4px">Datos de la empresa</h2><p class="small muted" style="margin:0 0 12px">Aparecen en las facturas, cotizaciones y mensajes.${admin ? '' : ' Solo un administrador los puede cambiar.'}</p>
         <form class="form" data-company>
@@ -2218,8 +2249,16 @@
         </form></div>`;
     if (!admin) $$('[data-company] input, [data-company] textarea', main).forEach((i) => (i.disabled = true));
     $$('[data-set-theme]', main).forEach((b) => (b.onclick = () => { setTheme(b.dataset.setTheme); $$('[data-set-theme]').forEach((x) => x.classList.toggle('active', x === b)); }));
-    $('[data-install-any]', main).onclick = installApp;
-    $('[data-pass]', main).onsubmit = guard(async (e) => { e.preventDefault(); await api('me', { method: 'PUT', body: formData(e.target) }); e.target.reset(); toast('Clave cambiada'); });
+    const ia = $('[data-install-any]', main); if (ia) ia.onclick = installApp;
+    $('[data-pass]', main).onsubmit = guard(async (e) => {
+      e.preventDefault(); const f = formData(e.target);
+      if (f.password !== f.password2) throw new Error('Las dos claves nuevas no son iguales');
+      await api('me', { method: 'PUT', body: f }); e.target.reset(); toast('Clave cambiada');
+    });
+    $('[data-profile]', main).onsubmit = guard(async (e) => {
+      e.preventDefault(); await api('me/profile', { method: 'PUT', body: formData(e.target) });
+      const me = await api('me'); state.user = me.user; toast('Datos guardados'); renderShell();
+    });
     $('[data-company]', main).onsubmit = guard(async (e) => {
       e.preventDefault(); await api('settings', { method: 'PUT', body: formData(e.target) });
       state.settings = await api('settings'); toast('Datos guardados'); updateAlertBadge();

@@ -308,3 +308,6 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 @media (max-width: 760px) { .map-tools .field { flex: 1 1 45%; min-width: 0; } }
 .map-more > summary { cursor: pointer; font-weight: 600; font-size: .9rem; color: var(--accent); margin-bottom: 10px; }
 @media (min-width: 761px) { .map-more > summary { display: none; } }
+.install-auth { color: #cfccc3; border: 1px solid #3a3833; }
+.topbar-install { margin-left: auto; }
+.topbar-install + [data-theme-quick] { margin-left: 0; }

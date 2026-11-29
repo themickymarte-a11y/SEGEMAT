@@ -741,6 +741,12 @@ async function users(req, env, user, id, action) {
     if (Number(id) === user.id && (!active || role !== 'admin')) return err('No puedes quitarte tu propio acceso de administrador');
     const keep = (k, max) => (body[k] !== undefined ? str(body[k], max) : target[k]);
     await checkUnique(env, keep('phone', 40), keep('email', 120), target.id);
+    if (body.username !== undefined && String(body.username).trim().toLowerCase() !== target.username) {
+      const nu = String(body.username).trim().toLowerCase();
+      if (!/^[a-z0-9._-]{2,40}$/.test(nu)) return err('El usuario debe tener solo letras, números, punto o guion (sin espacios)');
+      if (await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id != ?').bind(nu, id).first()) return err('Ese usuario ya existe');
+      await env.DB.prepare('UPDATE users SET username = ? WHERE id = ?').bind(nu, id).run();
+    }
     await env.DB.prepare('UPDATE users SET name = ?, phone = ?, cedula = ?, email = ?, address = ?, segment = ?, role = ?, active = ? WHERE id = ?')
       .bind(str(body.name) || target.name, keep('phone', 40), keep('cedula', 40), keep('email', 120), keep('address', 300), keep('segment', 60), role, active, id).run();
     if (role !== target.role) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
@@ -883,6 +889,17 @@ async function api(req, env) {
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) });
     }
     case 'me':
+      // Cada usuario cambia sus propios datos (nombre, celular, correo, dirección)
+      if (req.method === 'PUT' && id === 'profile') {
+        const body = await req.json();
+        const me = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+        const keep = (k, max) => (body[k] !== undefined ? str(body[k], max) : me[k]);
+        await checkUnique(env, keep('phone', 40), keep('email', 120), user.id);
+        await env.DB.prepare('UPDATE users SET name = ?, phone = ?, email = ?, address = ? WHERE id = ?')
+          .bind(str(body.name) || me.name, keep('phone', 40), keep('email', 120), keep('address', 300), user.id).run();
+        await logActivity(env, user, 'actualizó sus datos', null, user.id, null);
+        return json({ ok: true });
+      }
       if (req.method === 'PUT') {
         const body = await req.json();
         const full = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
@@ -892,7 +909,10 @@ async function api(req, env) {
         await logActivity(env, user, 'cambió su clave', null, user.id, null);
         return json({ ok: true });
       }
-      return json({ user, settings: await getSettings(env) });
+      {
+        const extra = await env.DB.prepare('SELECT phone, email, address, cedula, segment FROM users WHERE id = ?').bind(user.id).first();
+        return json({ user: { ...user, ...extra }, settings: await getSettings(env) });
+      }
     case 'settings':
       if (req.method === 'GET') return json(await getSettings(env));
       if (user.role !== 'admin') return err('Solo un administrador puede cambiar los ajustes', 403);
