@@ -111,6 +111,7 @@
     book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/>',
     image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
     locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/>',
+    printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/>',
     rocket: '<path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2M9 15l-3-3a12 12 0 0 1 9-9h6v6a12 12 0 0 1-9 9z"/><circle cx="15" cy="9" r="1.5"/>',
     bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/>',
     lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
@@ -583,9 +584,11 @@
         <div class="row" style="align-items:end">
           ${field('Descuento (RD$)', 'discount', inv.discount || '', 'number', 'min="0" step="0.01" inputmode="decimal"')}
           <label class="check" style="min-height:42px"><input type="checkbox" name="itbis" ${inv.tax_rate > 0 ? 'checked' : ''}> Aplicar ITBIS (${esc(state.settings.tax_rate || 18)}%)</label>
+          <label class="check" style="min-height:42px"><input type="checkbox" name="show_rnc" ${inv.show_rnc === 0 ? '' : 'checked'}> Mostrar RNC en la factura</label>
           ${!invoice && kind === 'factura' ? select('Estado', 'status', [['pendiente', 'Pendiente de pago'], ['cobrada', 'Cobrada']], 'pendiente') : ''}
         </div>
         ${area('Notas (aparecen en el PDF)', 'notes', inv.notes)}
+        ${state.settings.warranty_text ? `<p class="small muted" style="margin:-4px 0 0">${icon('shield')} La <b>garantía de SEGEMAT</b> sale sola al final de cada factura y cotización. ${isAdmin() ? 'Se cambia en Ajustes → Datos de la empresa.' : ''}</p>` : ''}
         <div class="sum" id="sum"></div>
       </div>`,
       buttons: [{ label: 'Cancelar' }, {
@@ -595,7 +598,7 @@
           if (!items.length) throw new Error('Agrega al menos un servicio, material o línea para el cliente');
           const body = {
             kind, client_id: lockClient ? inv.client_id : (f.client_id || null), job_id: jobId, date: f.date, due_date: f.due_date || null, notes: f.notes,
-            discount: +f.discount || 0, tax_rate: f.itbis ? +(state.settings.tax_rate || 18) : 0, status: f.status, items: [...items, ...mats],
+            discount: +f.discount || 0, tax_rate: f.itbis ? +(state.settings.tax_rate || 18) : 0, status: f.status, items: [...items, ...mats], show_rnc: !!f.show_rnc,
           };
           let id = invoice?.id;
           if (invoice) await api('invoices/' + invoice.id, { method: 'PUT', body });
@@ -762,6 +765,53 @@
       const prev = $('[data-prev]', m.el); if (prev) prev.outerHTML = `<img src="${url}" alt="Vista de la ${label}">`;
     } catch (e) { const prev = $('[data-prev]', m.el); if (prev) prev.textContent = 'No se pudo preparar la imagen: ' + e.message; }
   }
+  // ================= IMPRIMIR FACTURA =================
+  // Carta: cualquier impresora de la PC o del celular. Ticket: impresoras térmicas de 58 u 80 mm (Bluetooth o USB).
+  async function printImage(file, pageCss) {
+    const url = URL.createObjectURL(file);
+    let area = $('#print-area'); if (!area) { area = document.createElement('div'); area.id = 'print-area'; document.body.appendChild(area); }
+    let st = $('#print-page'); if (!st) { st = document.createElement('style'); st.id = 'print-page'; document.head.appendChild(st); }
+    st.textContent = `@media print { @page { ${pageCss} } }`;
+    area.innerHTML = `<img src="${url}" alt="">`;
+    await new Promise((r) => { const i = $('img', area); if (i.complete) r(); else { i.onload = r; i.onerror = r; } });
+    document.body.classList.add('printing');
+    const done = () => { document.body.classList.remove('printing'); area.innerHTML = ''; URL.revokeObjectURL(url); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(() => { if (!window.matchMedia('print').matches) done(); }, 1500); }, 100);
+  }
+  function printInvoice(inv) {
+    let mm = +(localStorage.getItem('ticketMM') || 58);
+    modal({
+      title: `Imprimir ${inv.number}`,
+      body: `<div class="pr-opts">
+          <button type="button" class="pr-opt" data-pr="carta">${icon('printer')}<div><b>Hoja normal (carta)</b><div class="small muted">Impresora de la computadora o del celular (WiFi, USB o Bluetooth).</div></div></button>
+          <button type="button" class="pr-opt" data-pr="ticket">${icon('invoice')}<div><b>Ticket (impresora térmica)</b><div class="small muted">Impresoras pequeñas de recibos, de 58 u 80 mm.</div></div></button>
+        </div>
+        <div class="tabs" style="margin:10px 0 6px" data-mm>${[58, 80].map((v) => `<button type="button" data-mmv="${v}" class="${mm === v ? 'active' : ''}">Papel de ${v} mm</button>`).join('')}</div>
+        <div class="toolbar" style="margin:0">
+          <button type="button" class="btn" data-pr="rawbt">${icon('download')}Enviar el ticket a la app de la impresora</button>
+        </div>
+        <p class="small muted" style="margin:6px 0 0">Impresora Bluetooth en Android: instala la app <b>RawBT</b> (o la app de tu impresora), conéctala una vez y luego usa <b>Enviar el ticket a la app de la impresora</b>. Más detalles en el Instructivo → Imprimir facturas.</p>`,
+      buttons: [{ label: 'Cerrar' }],
+      onOpen: (d) => {
+        $$('[data-mmv]', d).forEach((b) => (b.onclick = () => { mm = +b.dataset.mmv; try { localStorage.setItem('ticketMM', mm); } catch (e) {} $$('[data-mmv]', d).forEach((x) => x.classList.toggle('active', x === b)); }));
+        $$('[data-pr]', d).forEach((b) => (b.onclick = guard(async () => {
+          const s = state.settings;
+          if (b.dataset.pr === 'carta') return printImage(await window.SEGEMAT_PDF.image(inv, s, { scale: 2 }), 'size: letter; margin: 10mm;');
+          const t = await window.SEGEMAT_PDF.ticket(inv, s, mm);
+          if (b.dataset.pr === 'ticket') return printImage(t, `size: ${mm}mm auto; margin: 0;`);
+          // Compartir el ticket con la app de la impresora (RawBT, etc.)
+          if (navigator.canShare && navigator.canShare({ files: [t] })) {
+            try { await navigator.share({ files: [t], title: inv.number }); } catch (e) { if (e.name !== 'AbortError') throw e; }
+          } else {
+            const a = document.createElement('a'); a.href = URL.createObjectURL(t); a.download = t.name; a.click();
+            toast('Se descargó el ticket. Ábrelo con la app de tu impresora.');
+          }
+        })));
+      },
+    });
+  }
+
   async function invoiceView(id) {
     const inv = await api('invoices/' + id);
     const isF = inv.kind === 'factura';
@@ -775,6 +825,7 @@
     buttons.push('spacer');
     if (staff || inv.status !== 'cobrada') buttons.push({ label: 'Editar', icon: 'edit', onClick: () => invoiceEditor({ invoice: inv }) });
     buttons.push({ label: 'PDF', icon: 'pdf', keepOpen: true, onClick: async () => { await window.SEGEMAT_PDF.download(inv, state.settings); } });
+    buttons.push({ label: 'Imprimir', icon: 'printer', keepOpen: true, onClick: () => printInvoice(inv) });
     buttons.push({ label: 'WhatsApp', wa: true, icon: 'wa', keepOpen: true, onClick: () => shareInvoice(inv) });
     modal({
       title: `${isF ? 'Factura' : 'Cotización'} ${inv.number}`,
@@ -2065,6 +2116,16 @@
       <li><b>Materiales que se gastan:</b> en la parte de abajo de la factura o cotización agrega los tornillos, cables y demás que vas a usar. <b>El cliente no los ve</b>: salen del inventario y cuentan como costo. Con <b>Sumar a la mano de obra</b> su costo se agrega al precio de la mano de obra, y abajo ves el <b>costo total</b> y la <b>ganancia estimada</b> del trabajo.</li>
       <li><b>Cotización (presupuesto):</b> igual que la factura. Con <b>Convertir en factura</b> se pasa a factura sin volver a escribir.</li>
       <li><b>PDF:</b> botón PDF para descargarla con el logo de la empresa.</li></ul>` },
+    { id: 'imprimir', ic: 'printer', c: '#343a40', sub: 'Desde la computadora o el celular, en hoja o en ticket', t: 'Imprimir facturas', roles: 'all', b: `
+      <p>Abre la factura o cotización y toca <b>Imprimir</b>. Tienes dos formas:</p>
+      <ul><li><b>Hoja normal (carta):</b> sale el diálogo de impresión. En la <b>computadora</b> elige tu impresora y toca Imprimir. En el <b>celular Android</b> elige una impresora WiFi o Bluetooth que tengas agregada; en <b>iPhone</b>, una impresora AirPrint.</li>
+      <li><b>RNC:</b> al crear o editar la factura, marca o desmarca <b>Mostrar RNC en la factura</b>. Si lo desmarcas, no sale ni el RNC de la empresa ni el del cliente.</li>
+      <li><b>Ticket (impresora térmica):</b> para impresoras pequeñas de recibos de <b>58 mm</b> u <b>80 mm</b>. Elige el tamaño del papel una vez y se recuerda.</li></ul>
+      <p><b>Impresora térmica Bluetooth con Android (la forma más fácil):</b></p>
+      <ol><li>Enciende la impresora y emparéjala en <b>Ajustes del celular → Bluetooth</b> (la clave suele ser 0000 o 1234).</li>
+      <li>Instala desde Play Store la app <b>RawBT</b> (o la app que trae tu impresora) y elige ahí tu impresora una sola vez.</li>
+      <li>En la factura toca <b>Imprimir</b> → <b>Enviar el ticket a la app de la impresora</b> y elige <b>RawBT</b>. Sale impreso.</li></ol>
+      <p>La garantía de SEGEMAT sale sola al final de cada factura, cotización y ticket.</p>` },
     { id: 'whatsapp', ic: 'wa', c: '#25a244', sub: 'Mandar la factura como imagen, PDF o texto', t: 'Enviar facturas por WhatsApp', roles: 'all', b: `
       <p>En cualquier factura o cotización toca <b>WhatsApp</b> y elige cómo enviarla:</p>
       <ul><li><b>Imagen y PDF:</b> el cliente ve la factura directo en el chat y además le llega el PDF adjunto. (Recomendado)</li>
@@ -2131,7 +2192,7 @@
     [/^Ajustes/i, 'gear'], [/Caja chica/i, 'wallet'], [/^Mapa/i, 'map'], [/Google Maps|Waze/, 'nav'], [/^Llamar/, 'phone'], [/^Ver ficha/, 'users'], [/^Trabajos/i, 'briefcase'], [/^(Facturas?|Cotizaci)/i, 'invoice'],
     [/^Inventario/i, 'box'], [/^Usuarios/i, 'users'], [/^Clientes/i, 'users'], [/^Gastos/i, 'cash'], [/^Ganancias/i, 'chart'],
     [/^(Cobrad|Cobrar|Marcar cobrada)/i, 'check'], [/^Compra/i, 'cash'], [/^(Depositar|Reponer)/i, 'wallet'], [/^Enviar acceso/i, 'link'],
-    [/clave/i, 'lock'], [/^Mantenimiento/i, 'cal'], [/^Actividad/i, 'log'], [/^Más$/, 'more'], [/^Notificaciones|Avisos/i, 'bell'],
+    [/clave/i, 'lock'], [/^Mantenimiento/i, 'cal'], [/^Actividad/i, 'log'], [/^Más$/, 'more'], [/^Imprimir/i, 'printer'], [/^Notificaciones|Avisos/i, 'bell'],
     [/^(Pendiente|En atención|Resuelto)$/i, 'dot'],
   ];
   const STATE_DOT = { pendiente: 'var(--amber, #f59f00)', 'en atención': '#1c7ed6', resuelto: 'var(--green)' };
@@ -2406,6 +2467,7 @@
           <div class="row">${field('Teléfono', 'company_phone', s.company_phone, 'tel')}${field('Correo', 'company_email', s.company_email, 'email')}</div>
           ${field('Dirección', 'company_address', s.company_address)}
           <div class="row">${field('ITBIS (%)', 'tax_rate', s.tax_rate, 'number', 'min="0" step="0.01"')}${field('Pie de la factura', 'invoice_footer', s.invoice_footer)}</div>
+          ${area('Garantía (sale al final de todas las facturas y cotizaciones; déjala vacía para no mostrarla)', 'warranty_text', s.warranty_text)}
           ${field('Saludo para las ofertas por WhatsApp ({cliente} se cambia por el nombre)', 'offer_message', s.offer_message)}
           <div class="row">${field('Avisar de mantenimientos con cuántos días de anticipación', 'alert_days', s.alert_days, 'number', 'min="0" max="60"')}</div>
           ${area('Mensaje de aviso de mantenimiento ({cliente}, {servicio}, {fecha}, {empresa})', 'maint_message', s.maint_message)}

@@ -211,6 +211,7 @@ CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)
 export const UPGRADES = [
+  'ALTER TABLE invoices ADD COLUMN show_rnc INTEGER NOT NULL DEFAULT 1',
   'ALTER TABLE users ADD COLUMN notify_prefs TEXT',
   'ALTER TABLE users ADD COLUMN cedula TEXT',
   'ALTER TABLE users ADD COLUMN email TEXT',

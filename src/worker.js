@@ -348,11 +348,11 @@ async function invoices(req, env, user, id, action) {
     const number = await nextNumber(env, kind);
     const status = kind === 'factura' && body.status === 'cobrada' ? 'cobrada' : 'pendiente';
     const res = await env.DB.prepare(
-      `INSERT INTO invoices (kind, number, client_id, date, due_date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, paid_at, created_by, job_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO invoices (kind, number, client_id, date, due_date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, paid_at, created_by, job_id, show_rnc)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     ).bind(kind, number, body.client_id ? num(body.client_id) : null, str(body.date) || today(), str(body.due_date), status,
       t.subtotal, t.discount, num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), randomToken(16),
-      status === 'cobrada' ? today() : null, user.id, job ? job.id : null).first();
+      status === 'cobrada' ? today() : null, user.id, job ? job.id : null, body.show_rnc === false ? 0 : 1).first();
     const stmts = items.map((i) => env.DB.prepare(
       `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
     ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
@@ -398,10 +398,10 @@ async function invoices(req, env, user, id, action) {
     if (inv.kind !== 'cotizacion') return err('Solo las cotizaciones se pueden convertir');
     const number = await nextNumber(env, 'factura');
     const res = await env.DB.prepare(
-      `INSERT INTO invoices (kind, number, client_id, date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, created_by, job_id)
-       VALUES ('factura',?,?,?,'pendiente',?,?,?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO invoices (kind, number, client_id, date, status, subtotal, discount, tax_rate, tax, total, cost_total, notes, public_token, created_by, job_id, show_rnc)
+       VALUES ('factura',?,?,?,'pendiente',?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     ).bind(number, inv.client_id, today(), inv.subtotal, inv.discount, inv.tax_rate, inv.tax, inv.total, inv.cost_total,
-      inv.notes ? `${inv.notes} (de ${inv.number})` : `De la cotización ${inv.number}`, randomToken(16), user.id, inv.job_id ?? null).first();
+      inv.notes ? `${inv.notes} (de ${inv.number})` : `De la cotización ${inv.number}`, randomToken(16), user.id, inv.job_id ?? null, inv.show_rnc ?? 1).first();
     const stmts = inv.items.map((i) => env.DB.prepare(
       `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
     ).bind(res.id, i.item_type, i.ref_id, i.description, i.qty, i.unit_price, i.unit_cost));
@@ -425,9 +425,9 @@ async function invoices(req, env, user, id, action) {
     const stmts = [];
     if (affectsStock(inv)) stmts.push(...stockStatements(env, inv.items, +1));
     stmts.push(env.DB.prepare(
-      `UPDATE invoices SET client_id = ?, date = ?, due_date = ?, subtotal = ?, discount = ?, tax_rate = ?, tax = ?, total = ?, cost_total = ?, notes = ?, updated_at = datetime('now') WHERE id = ?`
+      `UPDATE invoices SET client_id = ?, date = ?, due_date = ?, subtotal = ?, discount = ?, tax_rate = ?, tax = ?, total = ?, cost_total = ?, notes = ?, show_rnc = ?, updated_at = datetime('now') WHERE id = ?`
     ).bind(body.client_id ? num(body.client_id) : null, str(body.date) || inv.date, str(body.due_date), t.subtotal, t.discount,
-      num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), id));
+      num(body.tax_rate), t.tax, t.total, t.cost_total, str(body.notes), body.show_rnc === false ? 0 : (body.show_rnc === undefined ? (inv.show_rnc ?? 1) : 1), id));
     stmts.push(env.DB.prepare(`DELETE FROM invoice_items WHERE invoice_id = ?`).bind(id));
     stmts.push(...items.map((i) => env.DB.prepare(
       `INSERT INTO invoice_items (invoice_id, item_type, ref_id, description, qty, unit_price, unit_cost) VALUES (?,?,?,?,?,?,?)`
@@ -710,7 +710,7 @@ async function dashboard(env) {
 }
 
 // ---------- ajustes y usuarios ----------
-const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message', 'petty_fund'];
+const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message', 'petty_fund', 'warranty_text'];
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
   const s = {
@@ -719,6 +719,7 @@ async function getSettings(env) {
     offer_message: '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:',
     alert_days: '7',
     petty_fund: '10000',
+    warranty_text: 'Garantía SEGEMAT: Respaldamos la calidad de nuestros servicios con una garantía de 15 días sobre la mano de obra en los trabajos realizados. Esta garantía cubre cualquier incidencia relacionada directamente con nuestra intervención técnica. No aplica para daños causados por fluctuaciones eléctricas, uso inadecuado, falta de mantenimiento, intervenciones de terceros, fenómenos naturales, defectos de fabricación o materiales suministrados por el cliente. Nuestro compromiso es brindar un servicio confiable, profesional y una respuesta oportuna a nuestros clientes.',
     maint_message: 'Hola {cliente}, le saluda {empresa}. Le recordamos que ya le toca el mantenimiento de "{servicio}" ({fecha}). ¿Le agendamos la visita?',
   };
   for (const r of results) s[r.key] = r.value;

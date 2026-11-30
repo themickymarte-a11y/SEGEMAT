@@ -36,7 +36,8 @@
     doc.setTextColor(240, 194, 75); doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
     doc.text(s.company_name || 'SEGEMAT S.R.L.', 130, 44);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(220, 218, 210);
-    const info = [s.company_rnc && 'RNC: ' + s.company_rnc, s.company_phone && 'Tel: ' + s.company_phone, s.company_email, s.company_address].filter(Boolean);
+    const showRnc = inv.show_rnc !== 0;
+    const info = [showRnc && s.company_rnc && 'RNC: ' + s.company_rnc, s.company_phone && 'Tel: ' + s.company_phone, s.company_email, s.company_address].filter(Boolean);
     info.forEach((t, i) => doc.text(String(t), 130, 60 + i * 12));
 
     const title = inv.kind === 'cotizacion' ? 'COTIZACIÓN' : 'FACTURA';
@@ -54,7 +55,7 @@
     doc.setTextColor(...dark); doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
     doc.text(inv.client_name || 'Cliente general', 36, y + 16);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...gray);
-    [inv.client_rnc && 'RNC/Cédula: ' + inv.client_rnc, inv.client_phone, inv.client_address].filter(Boolean)
+    [showRnc && inv.client_rnc && 'RNC/Cédula: ' + inv.client_rnc, inv.client_phone, inv.client_address].filter(Boolean)
       .forEach((t, i) => doc.text(String(t), 36, y + 30 + i * 12));
 
     if (inv.kind === 'factura') {
@@ -94,12 +95,17 @@
     doc.text('TOTAL', W - 224, y + 15); doc.text(money(inv.total), W - 46, y + 15, { align: 'right' });
     y += 50;
 
-    if (inv.notes) {
-      doc.setTextColor(...gray); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.text('NOTAS', 36, y);
-      doc.setTextColor(...dark); doc.setFontSize(10);
-      doc.text(doc.splitTextToSize(inv.notes, W - 72), 36, y + 14);
-    }
     const H = doc.internal.pageSize.getHeight();
+    const block = (label, text, size) => {
+      doc.setFontSize(size); const lines = doc.splitTextToSize(text, W - 72);
+      const h = 14 + lines.length * size * 1.25 + 14;
+      if (y + h > H - 60) { doc.addPage(); y = 50; }
+      doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text(label, 36, y);
+      doc.setTextColor(...dark); doc.setFont('helvetica', 'normal'); doc.setFontSize(size);
+      doc.text(lines, 36, y + 14, { lineHeightFactor: 1.25 }); y += h;
+    };
+    if (inv.notes) block('NOTAS', inv.notes, 10);
+    if (s.warranty_text) block('GARANTÍA', s.warranty_text.replace(/^Garantía SEGEMAT:\s*/i, ''), 8.5);
     doc.setDrawColor(...gold); doc.setLineWidth(2); doc.line(36, H - 50, W - 36, H - 50);
     doc.setTextColor(...gray); doc.setFontSize(9); doc.setFont('helvetica', 'normal');
     doc.text(s.invoice_footer || 'Gracias por preferirnos.', W / 2, H - 32, { align: 'center' });
@@ -107,9 +113,9 @@
   }
 
   // Imagen de la factura (PNG) para que se vea directo en el chat de WhatsApp
-  async function buildImage(inv, s) {
+  async function buildImage(inv, s, opts = {}) {
     inv = { ...inv, items: (inv.items || []).filter((i) => i.item_type !== 'interno') };
-    const W = 1080, P = 56, scale = 1;
+    const W = 1080, P = 56, scale = opts.scale || 1;
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d');
     if (!ctx.roundRect) ctx.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
@@ -125,8 +131,9 @@
     // Medir alto
     const rowsH = inv.items.map((it) => wrap(it.description, 560, font(400, 30)).length * 38 + 28);
     const notes = inv.notes ? wrap(inv.notes, W - P * 2, font(400, 26)) : [];
-    const H = 260 + 210 + 64 + rowsH.reduce((a, b) => a + b, 0) + 60 + 48 * (1 + (inv.discount > 0) + (inv.tax > 0)) + 90 + (notes.length ? 50 + notes.length * 34 : 0) + 110;
-    c.width = W * scale; c.height = H * scale;
+    const warr = s.warranty_text ? wrap(s.warranty_text.replace(/^Garantía SEGEMAT:\s*/i, ''), W - P * 2, font(400, 22)) : [];
+    const H = 260 + 210 + 64 + rowsH.reduce((a, b) => a + b, 0) + 60 + 48 * (1 + (inv.discount > 0) + (inv.tax > 0)) + 90 + (notes.length ? 50 + notes.length * 34 : 0) + (warr.length ? 50 + warr.length * 29 : 0) + 110;
+    c.width = W * scale; c.height = H * scale; ctx.scale(scale, scale);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
     // Encabezado
     ctx.fillStyle = '#141416'; ctx.fillRect(0, 0, W, 260);
@@ -137,7 +144,7 @@
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#f0c24b'; ctx.font = font(700, 40); ctx.fillText(s.company_name || 'SEGEMAT S.R.L.', P + 205, 100);
     ctx.fillStyle = '#dcdad2'; ctx.font = font(400, 24);
-    [s.company_rnc && 'RNC: ' + s.company_rnc, s.company_phone && 'Tel: ' + s.company_phone, s.company_email].filter(Boolean).slice(0, 3)
+    [inv.show_rnc !== 0 && s.company_rnc && 'RNC: ' + s.company_rnc, s.company_phone && 'Tel: ' + s.company_phone, s.company_email].filter(Boolean).slice(0, 3)
       .forEach((t, i) => ctx.fillText(String(t), P + 205, 140 + i * 32));
     ctx.textAlign = 'right';
     ctx.fillStyle = '#f0c24b'; ctx.font = font(700, 44); ctx.fillText(inv.kind === 'cotizacion' ? 'COTIZACIÓN' : 'FACTURA', W - P, 100);
@@ -150,7 +157,7 @@
     ctx.fillStyle = '#6e6e69'; ctx.font = font(700, 22); ctx.fillText('CLIENTE', P, y);
     ctx.fillStyle = '#141416'; ctx.font = font(700, 36); ctx.fillText(inv.client_name || 'Cliente general', P, y + 46);
     ctx.fillStyle = '#6e6e69'; ctx.font = font(400, 24);
-    [inv.client_rnc && 'RNC/Cédula: ' + inv.client_rnc, inv.client_phone, inv.client_address].filter(Boolean).slice(0, 3)
+    [inv.show_rnc !== 0 && inv.client_rnc && 'RNC/Cédula: ' + inv.client_rnc, inv.client_phone, inv.client_address].filter(Boolean).slice(0, 3)
       .forEach((t, i) => ctx.fillText(String(t).slice(0, 60), P, y + 84 + i * 32));
     if (inv.kind === 'factura') {
       const st = inv.status === 'cobrada' ? 'PAGADA' : inv.status === 'anulada' ? 'ANULADA' : 'PENDIENTE DE PAGO';
@@ -195,9 +202,73 @@
       ctx.fillStyle = '#141416'; ctx.font = font(400, 26); notes.forEach((l, k) => ctx.fillText(l, P, y + 38 + k * 34));
       y += 50 + notes.length * 34;
     }
+    if (warr.length) {
+      ctx.fillStyle = '#6e6e69'; ctx.font = font(700, 22); ctx.fillText('GARANTÍA', P, y);
+      ctx.fillStyle = '#3a3a3c'; ctx.font = font(400, 22); warr.forEach((l, k) => ctx.fillText(l, P, y + 34 + k * 29));
+      y += 50 + warr.length * 29;
+    }
     ctx.fillStyle = '#c9961e'; ctx.fillRect(P, H - 90, W - P * 2, 4);
     ctx.fillStyle = '#6e6e69'; ctx.font = font(400, 24); ctx.textAlign = 'center';
     ctx.fillText(s.invoice_footer || 'Gracias por preferirnos.', W / 2, H - 45); ctx.textAlign = 'left';
+    return new Promise((r) => c.toBlob(r, 'image/png'));
+  }
+
+  // Ticket para impresora térmica (58 mm = 384 puntos, 80 mm = 576 puntos), en blanco y negro
+  async function buildTicket(inv, s, mm = 58) {
+    inv = { ...inv, items: (inv.items || []).filter((i) => i.item_type !== 'interno') };
+    const W = mm >= 80 ? 576 : 384, P = 8, k = W / 384;
+    const c = document.createElement('canvas'); const ctx = c.getContext('2d');
+    const font = (w, px) => `${w} ${Math.round(px * k)}px Arial, Helvetica, sans-serif`;
+    const wrap = (text, max, f) => {
+      ctx.font = f; const out = []; let line = '';
+      for (const word of String(text).split(/\s+/)) {
+        const t = line ? line + ' ' + word : word;
+        if (ctx.measureText(t).width > max && line) { out.push(line); line = word; } else line = t;
+      }
+      if (line) out.push(line); return out.length ? out : [''];
+    };
+    // Primero se arma la lista de cosas a dibujar, luego se mide y se dibuja
+    const ops = []; let y = 0;
+    const text = (t, { w = 400, px = 20, align = 'left', gap = 6 } = {}) => {
+      wrap(t, W - P * 2, font(w, px)).forEach((l) => { y += px * k * 1.15; ops.push({ t: l, w, px, align, y }); }); y += gap;
+    };
+    const pair = (a, b, { w = 400, px = 20 } = {}) => { y += px * k * 1.2; ops.push({ pair: [a, b], w, px, y }); y += 4; };
+    const line = () => { y += 8; ops.push({ line: true, y }); y += 8; };
+    let img = null;
+    try { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = '/icons/logo-600.jpg'; }); } catch (e) {}
+    const logoH = img ? 110 * k : 0; if (img) { ops.push({ img: true, y }); y += logoH + 6; }
+    text(s.company_name || 'SEGEMAT S.R.L.', { w: 700, px: 24, align: 'center', gap: 2 });
+    [inv.show_rnc !== 0 && s.company_rnc && 'RNC: ' + s.company_rnc, s.company_phone && 'Tel: ' + s.company_phone, s.company_address].filter(Boolean).forEach((t) => text(String(t), { px: 17, align: 'center', gap: 0 }));
+    line();
+    text(`${inv.kind === 'cotizacion' ? 'COTIZACIÓN' : 'FACTURA'} ${inv.number}`, { w: 700, px: 22, align: 'center', gap: 2 });
+    text('Fecha: ' + dateFmt(inv.date), { px: 18, align: 'center', gap: 2 });
+    if (inv.kind === 'factura') text(inv.status === 'cobrada' ? 'PAGADA' : inv.status === 'anulada' ? 'ANULADA' : 'PENDIENTE DE PAGO', { w: 700, px: 18, align: 'center', gap: 2 });
+    text('Cliente: ' + (inv.client_name || 'Cliente general'), { px: 18, gap: 0 });
+    if (inv.client_rnc && inv.show_rnc !== 0) text('RNC/Cédula: ' + inv.client_rnc, { px: 17, gap: 0 });
+    line();
+    inv.items.forEach((it) => {
+      text(it.description, { w: 700, px: 19, gap: 0 });
+      pair(`  ${+it.qty} x ${money(it.unit_price)}`, money(it.qty * it.unit_price), { px: 18 });
+    });
+    line();
+    pair('Subtotal', money(inv.subtotal), { px: 19 });
+    if (inv.discount > 0) pair('Descuento', '- ' + money(inv.discount), { px: 19 });
+    if (inv.tax > 0) pair(`ITBIS (${+inv.tax_rate}%)`, money(inv.tax), { px: 19 });
+    pair('TOTAL', money(inv.total), { w: 700, px: 26 });
+    line();
+    if (inv.notes) text('Notas: ' + inv.notes, { px: 17 });
+    if (s.warranty_text) text(s.warranty_text, { px: 15 });
+    text(s.invoice_footer || 'Gracias por preferirnos.', { w: 700, px: 18, align: 'center' });
+    y += 30;
+    c.width = W; c.height = Math.ceil(y);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, c.height); ctx.fillStyle = '#000'; ctx.textBaseline = 'alphabetic';
+    for (const o of ops) {
+      if (o.img) { ctx.filter = 'grayscale(1) invert(1) contrast(1.3)'; ctx.drawImage(img, (W - logoH) / 2, o.y, logoH, logoH); ctx.filter = 'none'; continue; }
+      if (o.line) { ctx.fillRect(P, o.y, W - P * 2, 2); continue; }
+      ctx.font = font(o.w, o.px);
+      if (o.pair) { ctx.textAlign = 'left'; ctx.fillText(o.pair[0], P, o.y); ctx.textAlign = 'right'; ctx.fillText(o.pair[1], W - P, o.y); ctx.textAlign = 'left'; continue; }
+      ctx.textAlign = o.align; ctx.fillText(o.t, o.align === 'center' ? W / 2 : P, o.y); ctx.textAlign = 'left';
+    }
     return new Promise((r) => c.toBlob(r, 'image/png'));
   }
 
@@ -209,8 +280,12 @@
       const blob = (await build(inv, s)).output('blob');
       return new File([blob], fileName(inv), { type: 'application/pdf' });
     },
-    async image(inv, s) {
-      const blob = await buildImage(inv, s);
+    async ticket(inv, s, mm = 58) {
+      const blob = await buildTicket(inv, s, mm);
+      return new File([blob], fileName(inv).replace(/\.pdf$/, ` (ticket ${mm}mm).png`), { type: 'image/png' });
+    },
+    async image(inv, s, opts) {
+      const blob = await buildImage(inv, s, opts);
       return new File([blob], fileName(inv).replace(/\.pdf$/, '.png'), { type: 'image/png' });
     },
     money, dateFmt,
