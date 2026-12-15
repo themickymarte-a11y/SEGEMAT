@@ -47,6 +47,7 @@ h3 { font-size: .95rem; }
 
 /* ---------- layout ---------- */
 .app { display: grid; grid-template-columns: var(--nav-w) 1fr; min-height: 100dvh; }
+.app > div { min-width: 0; }
 .sidebar {
   position: sticky; top: 0; height: 100dvh; padding: 18px 12px; background: var(--surface);
   border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
@@ -70,7 +71,7 @@ h3 { font-size: .95rem; }
   width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .85rem;
   background: linear-gradient(135deg, var(--gold-2), var(--gold)); color: #111; flex: none;
 }
-main { padding: 28px clamp(16px, 3vw, 40px) 100px; max-width: 1200px; width: 100%; }
+main { padding: 28px clamp(16px, 3vw, 40px) 100px; max-width: 1200px; width: 100%; min-width: 0; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
 .page-head .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -400,3 +401,29 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
 .pr-opt { display: flex; gap: 14px; align-items: center; text-align: left; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
 .pr-opt:hover { border-color: var(--accent); }
 .pr-opt > svg { width: 30px; height: 30px; flex: none; color: var(--accent); }
+
+/* Inicio: seis cuadros del mes (3 arriba + 3 abajo) */
+.kpis.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpi-sub { font-size: .74rem; color: var(--muted); margin-top: 4px; line-height: 1.3; }
+.meter { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin: 6px 0 4px; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+@media (max-width: 600px) {
+  .kpis.six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .kpis.six .kpi { padding: 10px 9px; }
+  .kpis.six .kpi .label { font-size: .68rem; line-height: 1.2; }
+  .kpis.six .kpi .value { font-size: .82rem; white-space: normal; }
+  .kpis.six .kpi-sub { font-size: .62rem; }
+}
+@media (max-width: 600px) {
+  .scroll-tabs { display: flex; width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .scroll-tabs::-webkit-scrollbar { display: none; }
+  .scroll-tabs button { white-space: nowrap; flex: none; }
+}
+/* Celular: las pestañas se deslizan de lado en vez de salirse de la pantalla */
+@media (max-width: 600px) {
+  .tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { white-space: nowrap; flex: none; }
+  .kpi .btn { max-width: 100%; white-space: normal; }
+}
+@media (max-width: 600px) { .kpi .value { white-space: normal; } }

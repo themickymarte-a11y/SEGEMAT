@@ -480,12 +480,12 @@
         <div class="actions"><button class="btn primary" data-new-inv>${icon('plus')}Nueva factura</button><button class="btn" data-new-quote>${icon('tag')}Cotización</button></div></div>
       ${pushNudge()}
       ${isAdmin() && d.pendingUsers ? `<a class="card pad notice" href="#/usuarios">${icon('shield')}<div><b>${d.pendingUsers} ${d.pendingUsers === 1 ? 'persona pidió' : 'personas pidieron'} acceso a la app.</b><div class="small muted">Toca aquí para revisar sus datos y asignarles un rol.</div></div></a>` : ''}
-      <div class="grid kpis">
-        <div class="card kpi"><div class="label">Facturado este mes</div><div class="value">${money(d.month.billed)}</div></div>
-        <div class="card kpi"><div class="label">Ganancia del mes</div><div class="value gold">${money(d.month.profit)}</div></div>
-        <a class="card kpi" href="#/facturas/pendiente" style="text-decoration:none;color:inherit"><div class="label">Por cobrar (${d.pending.n})</div><div class="value">${money(d.pending.amount)}</div></a>
-        <a class="card kpi" href="#/trabajos" style="text-decoration:none;color:inherit"><div class="label">Trabajos pendientes · en atención</div><div class="value">${d.jobs.pendiente} · ${d.jobs.en_atencion}</div></a>
-      </div>
+      ${monthCards(d.month)}
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Trabajos realizados este mes <span class="muted">(${d.jobsDone.n})</span></h2><a href="#/trabajos" class="small">Ver trabajos</a></div>
+        <div class="list">${d.jobsDone.list.length ? d.jobsDone.list.map((j) => `
+          <a class="item" href="#/trabajos" data-job="${j.id}" style="color:inherit;text-decoration:none"><div class="main"><div class="title">${esc(j.title)}</div><div class="sub">${esc([j.client_name || 'Sin cliente', j.segment, j.tech_name].filter(Boolean).join(' · '))}</div></div>
+          <div class="end"><span class="badge ok">${dateFmt(iso(new Date(String(j.resolved_at).replace(' ', 'T') + 'Z')))}</span></div></a>`).join('') : '<div class="empty">Todavía no hay trabajos resueltos este mes.</div>'}</div>
+        <div class="small muted" style="padding:8px 16px 12px">${d.month.invoices} ${d.month.invoices === 1 ? 'factura emitida' : 'facturas emitidas'} este mes.</div></div>
       <div class="grid two">
         <div class="card"><div class="card-head"><h2>Mantenimientos próximos</h2><a href="#/alertas" class="small">Ver alertas</a></div>
           <div class="list">${d.maintenances.length ? d.maintenances.map((m) => `
@@ -500,7 +500,46 @@
         <div class="list activity">${activityRows(d.activity)}</div></div>`;
     $('[data-new-inv]', main).onclick = () => invoiceEditor({ kind: 'factura' });
     $('[data-new-quote]', main).onclick = () => invoiceEditor({ kind: 'cotizacion' });
+    $$('[data-job]', main).forEach((el) => (el.onclick = (e) => { e.preventDefault(); jobView(+el.dataset.job); }));
+    const g = $('[data-goal]', main); if (g) g.onclick = () => goalEditor(d.month.goal);
   };
+
+  // Seis cuadros del mes: arriba lo que entró, salió y quedó; abajo la meta, el punto de equilibrio y el desvío
+  function monthCards(m) {
+    const pct = (n) => Number(n).toLocaleString('es-DO', { maximumFractionDigits: 0 }) + '%';
+    // En los cuadros se redondea a pesos completos para que quepa bien en el celular
+    const money = (n) => 'RD$ ' + Math.round(Number(n || 0)).toLocaleString('es-DO');
+    const red = 'color:var(--red)', green = 'color:var(--green)';
+    const goalPct = m.goal > 0 ? (m.billed / m.goal) * 100 : 0;
+    const be = m.breakeven;
+    const beTxt = be === null ? (m.net > 0 ? 'Sin gastos' : '—') : pct(be);
+    const beSub = be === null ? 'Registra los gastos del mes para calcularlo'
+      : be >= 100 ? 'Ya se cubrieron los gastos del mes'
+      : m.breakevenSales ? `Faltan ${money(Math.max(0, m.breakevenSales - m.net))} en ventas para cubrirlos` : 'Aún no cubre los gastos del mes';
+    const card = (label, value, sub, style = '', extra = '') => `<div class="card kpi"${extra}><div class="label">${label}</div><div class="value" style="${style}">${value}</div>${sub ? `<div class="kpi-sub">${sub}</div>` : ''}</div>`;
+    return `<div class="grid kpis six">
+      ${card('Facturado del mes', money(m.billed), `${m.invoices} ${m.invoices === 1 ? 'factura' : 'facturas'}`)}
+      ${card('Gastos del mes', money(m.spent), `Incluye ${money(m.materials)} de materiales`, red)}
+      ${card('Ganancia del mes', money(m.profit), 'Sin ITBIS, menos materiales y gastos', m.profit < 0 ? red : 'color:var(--accent)')}
+      ${card('Meta operativa', m.goal > 0 ? money(m.goal) : 'Sin definir',
+        m.goal > 0 ? `<div class="meter"><i style="width:${Math.min(100, goalPct)}%"></i></div>Llevas el ${pct(goalPct)}${isAdmin() ? ' · toca para cambiarla' : ''}` : (isAdmin() ? 'Toca aquí para ponerla' : 'El administrador la pone en Ajustes'),
+        '', isAdmin() ? ' data-goal role="button" tabindex="0" style="cursor:pointer"' : '')}
+      ${card('Punto de equilibrio', beTxt, beSub, be === null ? '' : be >= 100 ? green : red)}
+      ${card('Desvío operativo', m.deviation === null ? '—' : (m.deviation > 0 ? '+ ' : m.deviation < 0 ? '− ' : '') + money(Math.abs(m.deviation)),
+        m.deviation === null ? 'Pon una meta para ver el desvío' : m.deviation >= 0 ? 'Por encima de la meta' : 'Falta para llegar a la meta', m.deviation === null ? '' : m.deviation >= 0 ? green : red)}
+    </div>`;
+  }
+  function goalEditor(goal) {
+    modal({
+      title: 'Meta operativa del mes',
+      body: `<div class="form">${field('¿Cuánto quieres facturar cada mes? (RD$)', 'monthly_goal', goal || '', 'number', 'min="0" step="0.01" inputmode="decimal"')}
+        <p class="small muted" style="margin:0">Con esta meta la app calcula cuánto llevas y el <b>desvío</b> (lo que falta o lo que pasaste). Se puede cambiar cuando quieras aquí o en Ajustes.</p></div>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Guardar', primary: true, onClick: async (d) => {
+        await api('settings', { method: 'PUT', body: { monthly_goal: String(+formData(d).monthly_goal || 0) } });
+        state.settings = await api('settings'); toast('Meta guardada'); refresh();
+      } }],
+    });
+  }
   const activityRows = (rows) => rows.length ? rows.map((a) => `
     <div class="item"><div class="avatar" style="width:28px;height:28px;font-size:.7rem">${esc(initials(a.user_name))}</div>
       <div class="main"><div style="white-space:normal"><b>${esc(a.user_name)}</b> ${esc(a.action)} ${esc(a.entity || '')}${a.detail ? ': <span class="muted">' + esc(a.detail) + '</span>' : ''}</div></div>
@@ -785,7 +824,7 @@
       title: `Imprimir ${inv.number}`,
       body: `<div class="pr-opts">
           <button type="button" class="pr-opt" data-pr="carta">${icon('printer')}<div><b>Hoja normal (carta)</b><div class="small muted">Impresora de la computadora o del celular (WiFi, USB o Bluetooth).</div></div></button>
-          <button type="button" class="pr-opt" data-pr="ticket">${icon('invoice')}<div><b>Ticket (impresora térmica)</b><div class="small muted">Impresoras pequeñas de recibos, de 58 u 80 mm.</div></div></button>
+          <button type="button" class="pr-opt" data-pr="ticket">${icon('invoice')}<div><b>Ticket para impresora portátil</b><div class="small muted">Impresoras pequeñas de recibos (térmicas), de 58 u 80 mm.</div></div></button>
         </div>
         <div class="tabs" style="margin:10px 0 6px" data-mm>${[58, 80].map((v) => `<button type="button" data-mmv="${v}" class="${mm === v ? 'active' : ''}">Papel de ${v} mm</button>`).join('')}</div>
         <div class="toolbar" style="margin:0">
@@ -826,6 +865,7 @@
     if (staff || inv.status !== 'cobrada') buttons.push({ label: 'Editar', icon: 'edit', onClick: () => invoiceEditor({ invoice: inv }) });
     buttons.push({ label: 'PDF', icon: 'pdf', keepOpen: true, onClick: async () => { await window.SEGEMAT_PDF.download(inv, state.settings); } });
     buttons.push({ label: 'Imprimir', icon: 'printer', keepOpen: true, onClick: () => printInvoice(inv) });
+    buttons.push({ label: 'Ticket 58 mm', icon: 'invoice', keepOpen: true, onClick: () => printInvoice(inv) });
     buttons.push({ label: 'WhatsApp', wa: true, icon: 'wa', keepOpen: true, onClick: () => shareInvoice(inv) });
     modal({
       title: `${isF ? 'Factura' : 'Cotización'} ${inv.number}`,
@@ -1298,6 +1338,7 @@
   // ================= INVENTARIO =================
   let prodKind = 'todos', prodSearch = '';
   PAGES.inventario = async (main) => {
+    if (prodKind === 'activos') return assetsPage(main);
     const [products, yearStats, buys] = await Promise.all([load('products', true), api(`stats?from=${today().slice(0, 4)}-01-01&to=${today()}`), api('purchases')]);
     const prodProfit = yearStats.topProfit.filter((t) => t.item_type === 'producto');
     const value = products.reduce((s, p) => s + p.stock * p.cost, 0);
@@ -1314,7 +1355,7 @@
         <div class="list">${prodProfit.slice(0, 5).map((t, i) => `<div class="item" style="cursor:default"><div class="avatar" style="width:28px;height:28px;font-size:.8rem">${i + 1}</div>
           <div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Vendido: ${+t.qty} · ${money(t.income)}</div></div>
           <div class="end num"><b style="color:var(--green)">${money(t.profit)}</b><span class="small muted">${t.income ? Math.round((t.profit / t.income) * 100) : 0}% margen</span></div></div>`).join('')}</div></div>` : ''}
-      <div class="toolbar"><div class="tabs">${[['todos', 'Todos'], ['venta', 'Para vender'], ['gastable', 'Gastables']].map(([k, t]) => `<button data-kind="${k}" class="${prodKind === k ? 'active' : ''}">${t} (${k === 'todos' ? products.length : products.filter((p) => (p.kind || 'venta') === k).length})</button>`).join('')}</div>
+      <div class="toolbar"><div class="tabs scroll-tabs">${[['todos', 'Todos'], ['venta', 'Para vender'], ['gastable', 'Gastables']].map(([k, t]) => `<button data-kind="${k}" class="${prodKind === k ? 'active' : ''}">${t} (${k === 'todos' ? products.length : products.filter((p) => (p.kind || 'venta') === k).length})</button>`).join('')}<button data-kind="activos">Mobiliario y herramientas</button></div>
         <input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
       <div class="card table-wrap"><table class="data"><thead><tr><th>Material</th><th class="right">Existencia</th><th class="right hide-mobile">Costo</th><th class="right">Precio</th><th class="right hide-mobile">Margen</th><th></th></tr></thead><tbody id="prod-body"></tbody></table></div>`;
     const draw = () => {
@@ -1347,6 +1388,80 @@
         `*Existencia:*\n${products.map((p) => `• ${p.name}: ${+p.stock} ${p.unit || ''} · ${money(p.price)}`).join('\n')}`);
     };
   };
+
+  // ---- Mobiliario y herramientas (lo que la empresa tiene invertido; no se vende) ----
+  const ASSET_KINDS = [['herramienta', 'Herramienta'], ['equipo', 'Equipo'], ['mobiliario', 'Mobiliario'], ['vehiculo', 'Vehículo']];
+  const ASSET_COND = [['bueno', 'Bueno'], ['regular', 'Regular'], ['danado', 'Dañado']];
+  const assetKindName = (k) => (ASSET_KINDS.find((x) => x[0] === k) || ASSET_KINDS[0])[1];
+  let assetSearch = '', assetKind = 'todos';
+  async function assetsPage(main) {
+    const assets = await api('assets');
+    const val = (a) => (+a.qty || 0) * (+a.unit_cost || 0);
+    const total = assets.reduce((s, a) => s + val(a), 0);
+    const byKind = (k) => assets.filter((a) => a.kind === k).reduce((s, a) => s + val(a), 0);
+    main.innerHTML = `
+      <div class="page-head"><div><h1>Inventario</h1><div class="muted small">Mobiliario, herramientas y equipos de la empresa: cuánto hay invertido</div></div>
+        <div class="actions"><button class="btn wa" data-share>${icon('wa')}Enviar lista</button><button class="btn primary" data-new>${icon('plus')}Agregar artículo</button></div></div>
+      <div class="grid kpis">
+        <div class="card kpi"><div class="label">Total invertido</div><div class="value gold">${money(total)}</div></div>
+        <div class="card kpi"><div class="label">Herramientas y equipos</div><div class="value">${money(byKind('herramienta') + byKind('equipo'))}</div></div>
+        <div class="card kpi"><div class="label">Mobiliario</div><div class="value">${money(byKind('mobiliario'))}</div></div>
+        <div class="card kpi"><div class="label">Vehículos</div><div class="value">${money(byKind('vehiculo'))}</div></div>
+      </div>
+      <div class="toolbar"><div class="tabs scroll-tabs"><button data-kind="todos">Todos</button><button data-kind="venta">Para vender</button><button data-kind="gastable">Gastables</button><button data-kind="activos" class="active">Mobiliario y herramientas (${assets.length})</button></div></div>
+      <div class="toolbar"><div class="tabs scroll-tabs">${[['todos', 'Todo'], ...ASSET_KINDS].map(([k, t]) => `<button data-akind="${k}" class="${assetKind === k ? 'active' : ''}">${t}</button>`).join('')}</div>
+        <input class="search" type="search" placeholder="Buscar artículo, categoría o dónde está" value="${esc(assetSearch)}"></div>
+      <div class="card table-wrap"><table class="data"><thead><tr><th>Artículo</th><th class="right">Cant.</th><th class="right hide-mobile">Valor c/u</th><th class="right">Total</th><th class="right hide-mobile">Estado</th></tr></thead><tbody id="asset-body"></tbody></table></div>
+      <p class="small muted" style="margin:8px 2px 0">Estas cosas <b>no se venden ni salen en las facturas</b>: sirven para saber cuánto tiene invertido la empresa. Si se compraron como gasto, regístralas también en Gastos (categoría Herramientas).</p>`;
+    const draw = () => {
+      const q = assetSearch.toLowerCase();
+      const list = assets.filter((a) => (assetKind === 'todos' || a.kind === assetKind) && (!q || [a.name, a.category, a.location, a.serial].join(' ').toLowerCase().includes(q)));
+      const sum = list.reduce((s, a) => s + val(a), 0);
+      $('#asset-body').innerHTML = list.length ? list.map((a) => `<tr class="click" data-id="${a.id}"><td><div style="font-weight:600">${esc(a.name)}</div>
+          <div class="small muted"><span class="badge neutral">${assetKindName(a.kind)}</span> ${esc([a.category, a.location].filter(Boolean).join(' · '))}</div></td>
+          <td class="right num">${+a.qty}</td><td class="right num hide-mobile">${money(a.unit_cost)}</td><td class="right num"><b>${money(val(a))}</b></td>
+          <td class="right hide-mobile"><span class="badge ${a.condition === 'danado' ? 'low' : a.condition === 'regular' ? 'pendiente' : 'ok'}">${(ASSET_COND.find((c) => c[0] === a.condition) || ASSET_COND[0])[1]}</span></td></tr>`).join('')
+        + `<tr><td colspan="2" class="right"><b>Total${assetKind !== 'todos' || q ? ' de esta lista' : ''}</b></td><td class="hide-mobile"></td><td class="right num"><b>${money(sum)}</b></td><td class="hide-mobile"></td></tr>`
+        : `<tr><td colspan="5"><div class="empty">${assets.length ? 'No hay resultados.' : 'Aún no hay mobiliario ni herramientas. Toca "Agregar artículo" para empezar (taladros, escaleras, escritorios, sillas…).'}</div></td></tr>`;
+      $$('#asset-body tr.click').forEach((tr) => (tr.onclick = () => assetEditor(assets.find((a) => a.id === +tr.dataset.id))));
+    };
+    draw();
+    $('.search', main).oninput = debounce((e) => { assetSearch = e.target.value; draw(); }, 120);
+    $$('[data-akind]', main).forEach((b) => (b.onclick = () => { assetKind = b.dataset.akind; $$('[data-akind]', main).forEach((x) => x.classList.toggle('active', x === b)); draw(); }));
+    $$('[data-kind]', main).forEach((b) => (b.onclick = () => { prodKind = b.dataset.kind; refresh(); }));
+    $('[data-new]', main).onclick = () => assetEditor(null);
+    $('[data-share]', main).onclick = () => shareWhatsApp(`*${state.settings.company_name || 'SEGEMAT'} · Mobiliario y herramientas* (${dateFmt(today())})\n\n` +
+      ASSET_KINDS.map(([k, t]) => { const l = assets.filter((a) => a.kind === k); return l.length ? `*${t}:*\n${l.map((a) => `• ${a.name}: ${+a.qty} × ${money(a.unit_cost)} = ${money(val(a))}`).join('\n')}\n` : ''; }).filter(Boolean).join('\n') +
+      `\n*Total invertido: ${money(total)}*`);
+  }
+  function assetEditor(a) {
+    a = a || { kind: assetKind !== 'todos' ? assetKind : 'herramienta', qty: 1, condition: 'bueno' };
+    const buttons = [];
+    if (a.id && isAdmin()) buttons.push({ label: 'Eliminar', danger: true, icon: 'trash', onClick: async () => {
+      if (!(await confirmBox(`¿Eliminar "${a.name}"?`))) return false;
+      await api('assets/' + a.id, { method: 'DELETE' }); toast('Eliminado'); refresh();
+    } });
+    buttons.push('spacer', { label: 'Cancelar' }, {
+      label: 'Guardar', primary: true, onClick: async (d) => {
+        const f = formData(d);
+        if (!f.name.trim()) throw new Error('Escribe el nombre');
+        if (a.id) await api('assets/' + a.id, { method: 'PUT', body: f }); else await api('assets', { method: 'POST', body: f });
+        toast('Guardado'); refresh();
+      },
+    });
+    modal({
+      title: a.id ? 'Editar artículo' : 'Agregar mobiliario o herramienta',
+      body: `<div class="form">
+        ${field('Nombre', 'name', a.name, 'text', 'required placeholder="Ej.: Taladro DeWalt, Escalera de 8 pies, Escritorio"')}
+        <div class="row">${select('Tipo', 'kind', ASSET_KINDS, a.kind)}${field('Categoría (opcional)', 'category', a.category, 'text', 'list="asset-cats" placeholder="Ej.: Eléctrica, Oficina"')}${datalist('asset-cats', ['Eléctrica', 'Manual', 'Medición', 'Seguridad', 'Oficina', 'Taller', 'Aire acondicionado', 'Sheetrock', 'Plomería'])}</div>
+        <div class="row">${field('Cantidad', 'qty', a.qty ?? 1, 'number', 'min="0" step="any" inputmode="decimal"')}${field('Valor de cada uno (RD$)', 'unit_cost', a.unit_cost ?? '', 'number', 'min="0" step="0.01" inputmode="decimal"')}</div>
+        <div class="row">${field('Fecha de compra (opcional)', 'purchase_date', a.purchase_date, 'date')}${select('Estado', 'condition', ASSET_COND, a.condition || 'bueno')}</div>
+        <div class="row">${field('¿Dónde está o quién la tiene?', 'location', a.location, 'text', 'placeholder="Ej.: Oficina, camioneta, técnico Juan"')}${field('Serie o modelo (opcional)', 'serial', a.serial)}</div>
+        ${area('Notas', 'notes', a.notes)}
+      </div>`,
+      buttons,
+    });
+  }
 
   function productEditor(p, after) {
     p = p || { unit: 'unidad', kind: prodKind === 'gastable' ? 'gastable' : 'venta' };
@@ -2100,6 +2215,15 @@
       <p><b>Nuevo usuario:</b> la persona abre el enlace de registro, llena sus datos (nombre, cédula, teléfono, correo, dirección), crea su usuario y clave, y toca <b>Enviar solicitud</b>. Al administrador le aparece en <b>Usuarios → Solicitudes por aprobar</b> (y un aviso en Inicio). Ahí toca la solicitud, elige el rol y guarda.</p>
       <p><b>Personal de la empresa:</b> en <b>Usuarios → Nuevo usuario</b> escribe sus datos, su rol y su segmento, y toca <b>Crear y enviar acceso</b>: le llega por WhatsApp el enlace para entrar y crear su clave. En la lista, el botón verde <b>Enviar acceso</b> se lo vuelve a mandar cuando haga falta (también si olvidó la clave).</p>
       <p>También puedes compartir <b>Usuarios → Enviar enlace de registro</b> para que la persona llene sus datos ella misma.</p>` },
+    { id: 'pantalla-inicio', ic: 'chart', c: '#f59f00', sub: 'Los seis cuadros del mes y los trabajos realizados', t: 'Pantalla de Inicio', roles: 'staff', b: `
+      <p>Arriba salen <b>seis cuadros</b> con los números del mes en curso:</p>
+      <ul><li><b>Facturado del mes:</b> el total de las facturas del mes (con ITBIS), sin contar las anuladas.</li>
+      <li><b>Gastos del mes:</b> los gastos registrados (incluye caja chica) más el costo de los materiales usados en las facturas.</li>
+      <li><b>Ganancia del mes:</b> lo facturado sin ITBIS, menos materiales y gastos.</li>
+      <li><b>Meta operativa:</b> cuánto se quiere facturar cada mes. El administrador la pone tocando el cuadro o en Ajustes. La barrita muestra cuánto se lleva.</li>
+      <li><b>Punto de equilibrio:</b> qué parte de los gastos del mes ya cubre lo que dejan los trabajos. <b>100%</b> quiere decir que ni se gana ni se pierde; más de 100% (verde) ya hay ganancia; menos (rojo) dice cuánto falta vender.</li>
+      <li><b>Desvío operativo:</b> la diferencia entre lo facturado y la meta. Verde con + si se pasó; rojo con − lo que falta.</li></ul>
+      <p>Debajo están los <b>trabajos realizados este mes</b> (los trabajos asignados que se marcaron resueltos). Toca uno para abrirlo.</p>` },
     { id: 'trabajos', ic: 'briefcase', c: '#1c7ed6', sub: 'Asignar trabajos y cambiarlos de estado', t: 'Trabajos asignados', roles: 'all', b: `
       <p>Cada trabajo tiene <b>fecha y hora de creación</b>, su <b>antigüedad</b> (cuánto tiempo lleva abierto) y un estado:</p>
       <ul><li><span class="badge job-pendiente">Pendiente</span>: todavía no se ha empezado.</li>
@@ -2117,7 +2241,7 @@
       <li><b>Cotización (presupuesto):</b> igual que la factura. Con <b>Convertir en factura</b> se pasa a factura sin volver a escribir.</li>
       <li><b>PDF:</b> botón PDF para descargarla con el logo de la empresa.</li></ul>` },
     { id: 'imprimir', ic: 'printer', c: '#343a40', sub: 'Desde la computadora o el celular, en hoja o en ticket', t: 'Imprimir facturas', roles: 'all', b: `
-      <p>Abre la factura o cotización y toca <b>Imprimir</b>. Tienes dos formas:</p>
+      <p>Abre la factura o cotización y toca <b>Imprimir</b> o <b>Ticket 58 mm</b> (para la impresora portátil). Tienes dos formas:</p>
       <ul><li><b>Hoja normal (carta):</b> sale el diálogo de impresión. En la <b>computadora</b> elige tu impresora y toca Imprimir. En el <b>celular Android</b> elige una impresora WiFi o Bluetooth que tengas agregada; en <b>iPhone</b>, una impresora AirPrint.</li>
       <li><b>RNC:</b> al crear o editar la factura, marca o desmarca <b>Mostrar RNC en la factura</b>. Si lo desmarcas, no sale ni el RNC de la empresa ni el del cliente.</li>
       <li><b>Ticket (impresora térmica):</b> para impresoras pequeñas de recibos de <b>58 mm</b> u <b>80 mm</b>. Elige el tamaño del papel una vez y se recuerda.</li></ul>
@@ -2151,7 +2275,8 @@
       <li>El botón <b>±</b> es para salidas fuera de una factura (pérdida, daño, uso interno), entradas sin compra o corregir la existencia después de contar.</li>
       <li>Cuando un material baja del mínimo sale en Inicio como "Inventario bajo".</li>
       <li>Al facturar un material (de venta o gastable) se descuenta solo de la existencia.</li>
-      <li>Abajo verás <b>qué materiales dejan más ganancia</b> y puedes enviar la lista por WhatsApp.</li></ul>` },
+      <li>Abajo verás <b>qué materiales dejan más ganancia</b> y puedes enviar la lista por WhatsApp.</li>
+      <li><b>Mobiliario y herramientas:</b> toca esa pestaña para anotar lo que tiene la empresa (taladros, escaleras, equipos, escritorios, sillas, vehículos) con su cantidad y lo que costó. Arriba sale el <b>Total invertido</b>. Estas cosas no se venden ni bajan con las facturas. Anota también dónde está o quién la tiene y en qué estado.</li></ul>` },
     { id: 'mantenimientos', ic: 'cal', c: '#c92a2a', sub: 'Avisos de mantenimiento a clientes', t: 'Mantenimientos y alertas', roles: 'staff', b: `
       <ul><li><b>Lo hice hoy:</b> registra el mantenimiento que hiciste hoy y la app crea la alerta para dentro de los meses que elijas (por ejemplo, 3 meses para un aire).</li>
       <li><b>Programar una fecha:</b> para un mantenimiento futuro.</li>
@@ -2469,7 +2594,7 @@
           <div class="row">${field('ITBIS (%)', 'tax_rate', s.tax_rate, 'number', 'min="0" step="0.01"')}${field('Pie de la factura', 'invoice_footer', s.invoice_footer)}</div>
           ${area('Garantía (sale al final de todas las facturas y cotizaciones; déjala vacía para no mostrarla)', 'warranty_text', s.warranty_text)}
           ${field('Saludo para las ofertas por WhatsApp ({cliente} se cambia por el nombre)', 'offer_message', s.offer_message)}
-          <div class="row">${field('Avisar de mantenimientos con cuántos días de anticipación', 'alert_days', s.alert_days, 'number', 'min="0" max="60"')}</div>
+          <div class="row">${field('Meta operativa: cuánto se quiere facturar cada mes (RD$)', 'monthly_goal', s.monthly_goal, 'number', 'min="0" step="0.01" inputmode="decimal"')}${field('Avisar de mantenimientos con cuántos días de anticipación', 'alert_days', s.alert_days, 'number', 'min="0" max="60"')}</div>
           ${area('Mensaje de aviso de mantenimiento ({cliente}, {servicio}, {fecha}, {empresa})', 'maint_message', s.maint_message)}
           ${admin ? '<div><button class="btn primary">Guardar datos</button></div>' : ''}
         </form></div>`;
