@@ -207,6 +207,22 @@ CREATE TABLE IF NOT EXISTS push_subs (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);
+CREATE TABLE IF NOT EXISTS assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'herramienta',
+  category TEXT,
+  qty REAL NOT NULL DEFAULT 1,
+  unit_cost REAL NOT NULL DEFAULT 0,
+  purchase_date TEXT,
+  location TEXT,
+  condition TEXT NOT NULL DEFAULT 'bueno',
+  serial TEXT,
+  notes TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 // Cambios a tablas ya creadas (se ignoran si ya están hechos)

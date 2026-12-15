@@ -129,6 +129,19 @@ const TABLES = {
     required: ['name'],
     order: 'name COLLATE NOCASE',
   },
+  // Mobiliario, herramientas y equipos de la empresa (lo invertido; no se venden)
+  assets: {
+    label: 'mobiliario/herramienta',
+    fields: {
+      name: str, category: str, location: str, serial: str, notes: str, purchase_date: str,
+      kind: (v) => (['herramienta', 'mobiliario', 'equipo', 'vehiculo'].includes(v) ? v : 'herramienta'),
+      qty: (v) => Math.max(0, num(v, 1)), unit_cost: num,
+      condition: (v) => (['bueno', 'regular', 'danado'].includes(v) ? v : 'bueno'),
+    },
+    required: ['name'],
+    order: 'kind, name COLLATE NOCASE',
+    owner: true,
+  },
   services: {
     label: 'servicio',
     fields: {
@@ -686,31 +699,48 @@ async function stats(req, env) {
 async function dashboard(env) {
   const q = (sql, ...b) => env.DB.prepare(sql).bind(...b);
   const monthStart = today().slice(0, 8) + '01';
-  const [month, pending, lowStock, maint, recent, counts] = await env.DB.batch([
-    q(`SELECT COALESCE(SUM(total),0) AS billed, COALESCE(SUM(subtotal-discount-cost_total),0) AS gross FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= ?`, monthStart),
-    q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM invoices WHERE kind='factura' AND status='pendiente'`),
+  const [month, lowStock, maint, recent, counts, expRow, jobsDone, jobsDoneN, reqs] = await env.DB.batch([
+    q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS billed, COALESCE(SUM(subtotal-discount),0) AS net, COALESCE(SUM(cost_total),0) AS cost FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= ?`, monthStart),
     q(`SELECT id, name, stock, min_stock, unit FROM products WHERE stock <= min_stock ORDER BY stock - min_stock LIMIT 6`),
     q(`SELECT m.id, m.title, m.due_date, c.name AS client_name FROM maintenances m LEFT JOIN clients c ON c.id=m.client_id WHERE m.status='pendiente' AND m.due_date <= date('now','+14 days') ORDER BY m.due_date LIMIT 6`),
     q(`SELECT * FROM activity ORDER BY id DESC LIMIT 8`),
     q(`SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM services WHERE active=1) AS services, (SELECT COUNT(*) FROM products) AS products`),
+    q(`SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date >= ?`, monthStart),
+    q(`SELECT j.id, j.title, j.segment, j.resolved_at, c.name AS client_name, u.name AS tech_name FROM jobs j LEFT JOIN clients c ON c.id=j.client_id LEFT JOIN users u ON u.id=j.assigned_to
+       WHERE j.status='resuelto' AND j.resolved_at >= ? ORDER BY j.resolved_at DESC LIMIT 8`, monthStart),
+    q(`SELECT COUNT(*) AS n FROM jobs WHERE status='resuelto' AND resolved_at >= ?`, monthStart),
+    q(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente' AND active = 1`),
   ]);
-  const exp = await q(`SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date >= ?`, monthStart).first();
-  const jobsOpen = await q(`SELECT COALESCE(SUM(status='pendiente'),0) AS pendiente, COALESCE(SUM(status='en_atencion'),0) AS en_atencion FROM jobs`).first();
-  const reqs = await q(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente' AND active = 1`).first();
+  const m = month.results[0];
+  const expenses = expRow.results[0].t;
+  const margin = m.net - m.cost; // lo que dejan los trabajos después de materiales
+  const goal = num((await getSettings(env)).monthly_goal, 0);
   return json({
-    month: { billed: month.results[0].billed, profit: round2(month.results[0].gross - exp.t) },
-    pending: pending.results[0],
+    month: {
+      invoices: m.n,
+      billed: round2(m.billed),
+      net: round2(m.net),
+      materials: round2(m.cost),
+      expenses: round2(expenses),
+      spent: round2(m.cost + expenses),
+      profit: round2(margin - expenses),
+      goal,
+      // Punto de equilibrio: % de los gastos del mes que ya cubre lo que dejan los trabajos (100% = ni se gana ni se pierde)
+      breakeven: expenses > 0 ? round2((margin / expenses) * 100) : null,
+      breakevenSales: expenses > 0 && margin > 0 && m.net > 0 ? round2(expenses / (margin / m.net)) : null,
+      deviation: goal > 0 ? round2(m.billed - goal) : null,
+    },
+    jobsDone: { n: jobsDoneN.results[0].n, list: jobsDone.results },
     lowStock: lowStock.results,
     maintenances: maint.results,
     activity: recent.results,
     counts: counts.results[0],
-    jobs: jobsOpen,
-    pendingUsers: reqs.n,
+    pendingUsers: reqs.results[0].n,
   });
 }
 
 // ---------- ajustes y usuarios ----------
-const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message', 'petty_fund', 'warranty_text'];
+const SETTING_KEYS = ['company_name', 'company_rnc', 'company_phone', 'company_email', 'company_address', 'tax_rate', 'invoice_footer', 'offer_message', 'alert_days', 'maint_message', 'petty_fund', 'warranty_text', 'monthly_goal'];
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
   const s = {
@@ -718,6 +748,7 @@ async function getSettings(env) {
     tax_rate: '18', invoice_footer: 'Gracias por preferirnos.',
     offer_message: '¡Hola {cliente}! En SEGEMAT tenemos estas ofertas para usted:',
     alert_days: '7',
+    monthly_goal: '0',
     petty_fund: '10000',
     warranty_text: 'Garantía SEGEMAT: Respaldamos la calidad de nuestros servicios con una garantía de 15 días sobre la mano de obra en los trabajos realizados. Esta garantía cubre cualquier incidencia relacionada directamente con nuestra intervención técnica. No aplica para daños causados por fluctuaciones eléctricas, uso inadecuado, falta de mantenimiento, intervenciones de terceros, fenómenos naturales, defectos de fabricación o materiales suministrados por el cliente. Nuestro compromiso es brindar un servicio confiable, profesional y una respuesta oportuna a nuestros clientes.',
     maint_message: 'Hola {cliente}, le saluda {empresa}. Le recordamos que ya le toca el mantenimiento de "{servicio}" ({fecha}). ¿Le agendamos la visita?',
