@@ -484,7 +484,7 @@
       <div class="card" style="margin-bottom:14px"><div class="card-head"><h2>Trabajos realizados este mes <span class="muted">(${d.jobsDone.n})</span></h2><a href="#/trabajos" class="small">Ver trabajos</a></div>
         <div class="list">${d.jobsDone.list.length ? d.jobsDone.list.map((j) => `
           <a class="item" href="#/trabajos" data-job="${j.id}" style="color:inherit;text-decoration:none"><div class="main"><div class="title">${esc(j.title)}</div><div class="sub">${esc([j.client_name || 'Sin cliente', j.segment, j.tech_name].filter(Boolean).join(' · '))}</div></div>
-          <div class="end"><span class="badge ok">${dateFmt(j.resolved_at)}</span></div></a>`).join('') : '<div class="empty">Todavía no hay trabajos resueltos este mes.</div>'}</div>
+          <div class="end"><span class="badge ok">${dateFmt(iso(new Date(String(j.resolved_at).replace(' ', 'T') + 'Z')))}</span></div></a>`).join('') : '<div class="empty">Todavía no hay trabajos resueltos este mes.</div>'}</div>
         <div class="small muted" style="padding:8px 16px 12px">${d.month.invoices} ${d.month.invoices === 1 ? 'factura emitida' : 'facturas emitidas'} este mes.</div></div>
       <div class="grid two">
         <div class="card"><div class="card-head"><h2>Mantenimientos próximos</h2><a href="#/alertas" class="small">Ver alertas</a></div>
@@ -507,6 +507,8 @@
   // Seis cuadros del mes: arriba lo que entró, salió y quedó; abajo la meta, el punto de equilibrio y el desvío
   function monthCards(m) {
     const pct = (n) => Number(n).toLocaleString('es-DO', { maximumFractionDigits: 0 }) + '%';
+    // En los cuadros se redondea a pesos completos para que quepa bien en el celular
+    const money = (n) => 'RD$ ' + Math.round(Number(n || 0)).toLocaleString('es-DO');
     const red = 'color:var(--red)', green = 'color:var(--green)';
     const goalPct = m.goal > 0 ? (m.billed / m.goal) * 100 : 0;
     const be = m.breakeven;
@@ -1353,7 +1355,7 @@
         <div class="list">${prodProfit.slice(0, 5).map((t, i) => `<div class="item" style="cursor:default"><div class="avatar" style="width:28px;height:28px;font-size:.8rem">${i + 1}</div>
           <div class="main"><div class="title">${esc(t.description)}</div><div class="sub">Vendido: ${+t.qty} · ${money(t.income)}</div></div>
           <div class="end num"><b style="color:var(--green)">${money(t.profit)}</b><span class="small muted">${t.income ? Math.round((t.profit / t.income) * 100) : 0}% margen</span></div></div>`).join('')}</div></div>` : ''}
-      <div class="toolbar"><div class="tabs">${[['todos', 'Todos'], ['venta', 'Para vender'], ['gastable', 'Gastables']].map(([k, t]) => `<button data-kind="${k}" class="${prodKind === k ? 'active' : ''}">${t} (${k === 'todos' ? products.length : products.filter((p) => (p.kind || 'venta') === k).length})</button>`).join('')}<button data-kind="activos">Mobiliario y herramientas</button></div>
+      <div class="toolbar"><div class="tabs scroll-tabs">${[['todos', 'Todos'], ['venta', 'Para vender'], ['gastable', 'Gastables']].map(([k, t]) => `<button data-kind="${k}" class="${prodKind === k ? 'active' : ''}">${t} (${k === 'todos' ? products.length : products.filter((p) => (p.kind || 'venta') === k).length})</button>`).join('')}<button data-kind="activos">Mobiliario y herramientas</button></div>
         <input class="search" type="search" placeholder="Buscar material, código o categoría" value="${esc(prodSearch)}"></div>
       <div class="card table-wrap"><table class="data"><thead><tr><th>Material</th><th class="right">Existencia</th><th class="right hide-mobile">Costo</th><th class="right">Precio</th><th class="right hide-mobile">Margen</th><th></th></tr></thead><tbody id="prod-body"></tbody></table></div>`;
     const draw = () => {
@@ -1406,8 +1408,8 @@
         <div class="card kpi"><div class="label">Mobiliario</div><div class="value">${money(byKind('mobiliario'))}</div></div>
         <div class="card kpi"><div class="label">Vehículos</div><div class="value">${money(byKind('vehiculo'))}</div></div>
       </div>
-      <div class="toolbar"><div class="tabs"><button data-kind="todos">Todos</button><button data-kind="venta">Para vender</button><button data-kind="gastable">Gastables</button><button data-kind="activos" class="active">Mobiliario y herramientas (${assets.length})</button></div></div>
-      <div class="toolbar"><div class="tabs">${[['todos', 'Todo'], ...ASSET_KINDS].map(([k, t]) => `<button data-akind="${k}" class="${assetKind === k ? 'active' : ''}">${t}</button>`).join('')}</div>
+      <div class="toolbar"><div class="tabs scroll-tabs"><button data-kind="todos">Todos</button><button data-kind="venta">Para vender</button><button data-kind="gastable">Gastables</button><button data-kind="activos" class="active">Mobiliario y herramientas (${assets.length})</button></div></div>
+      <div class="toolbar"><div class="tabs scroll-tabs">${[['todos', 'Todo'], ...ASSET_KINDS].map(([k, t]) => `<button data-akind="${k}" class="${assetKind === k ? 'active' : ''}">${t}</button>`).join('')}</div>
         <input class="search" type="search" placeholder="Buscar artículo, categoría o dónde está" value="${esc(assetSearch)}"></div>
       <div class="card table-wrap"><table class="data"><thead><tr><th>Artículo</th><th class="right">Cant.</th><th class="right hide-mobile">Valor c/u</th><th class="right">Total</th><th class="right hide-mobile">Estado</th></tr></thead><tbody id="asset-body"></tbody></table></div>
       <p class="small muted" style="margin:8px 2px 0">Estas cosas <b>no se venden ni salen en las facturas</b>: sirven para saber cuánto tiene invertido la empresa. Si se compraron como gasto, regístralas también en Gastos (categoría Herramientas).</p>`;

@@ -135,7 +135,7 @@ const TABLES = {
     fields: {
       name: str, category: str, location: str, serial: str, notes: str, purchase_date: str,
       kind: (v) => (['herramienta', 'mobiliario', 'equipo', 'vehiculo'].includes(v) ? v : 'herramienta'),
-      qty: (v) => Math.max(0, num(v, 1)), unit_cost: num,
+      qty: (v) => (v === '' || v === null ? 1 : Math.max(0, num(v, 1))), unit_cost: num,
       condition: (v) => (['bueno', 'regular', 'danado'].includes(v) ? v : 'bueno'),
     },
     required: ['name'],
@@ -698,8 +698,11 @@ async function stats(req, env) {
 
 async function dashboard(env) {
   const q = (sql, ...b) => env.DB.prepare(sql).bind(...b);
-  const monthStart = today().slice(0, 8) + '01';
-  const [month, lowStock, maint, recent, counts, expRow, jobsDone, jobsDoneN, reqs] = await env.DB.batch([
+  const rdToday = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const monthStart = rdToday.slice(0, 8) + '01';
+  // resolved_at se guarda en hora UTC: el mes de RD empieza a las 04:00 UTC del día 1
+  const monthStartUtc = monthStart + ' 04:00:00';
+  const [month, lowStock, maint, recent, counts, expRow, jobsDone, jobsDoneN, reqs, pending, jobsOpen] = await env.DB.batch([
     q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS billed, COALESCE(SUM(subtotal-discount),0) AS net, COALESCE(SUM(cost_total),0) AS cost FROM invoices WHERE kind='factura' AND status!='anulada' AND date >= ?`, monthStart),
     q(`SELECT id, name, stock, min_stock, unit FROM products WHERE stock <= min_stock ORDER BY stock - min_stock LIMIT 6`),
     q(`SELECT m.id, m.title, m.due_date, c.name AS client_name FROM maintenances m LEFT JOIN clients c ON c.id=m.client_id WHERE m.status='pendiente' AND m.due_date <= date('now','+14 days') ORDER BY m.due_date LIMIT 6`),
@@ -707,9 +710,12 @@ async function dashboard(env) {
     q(`SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM services WHERE active=1) AS services, (SELECT COUNT(*) FROM products) AS products`),
     q(`SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date >= ?`, monthStart),
     q(`SELECT j.id, j.title, j.segment, j.resolved_at, c.name AS client_name, u.name AS tech_name FROM jobs j LEFT JOIN clients c ON c.id=j.client_id LEFT JOIN users u ON u.id=j.assigned_to
-       WHERE j.status='resuelto' AND j.resolved_at >= ? ORDER BY j.resolved_at DESC LIMIT 8`, monthStart),
-    q(`SELECT COUNT(*) AS n FROM jobs WHERE status='resuelto' AND resolved_at >= ?`, monthStart),
+       WHERE j.status='resuelto' AND j.resolved_at >= ? ORDER BY j.resolved_at DESC LIMIT 8`, monthStartUtc),
+    q(`SELECT COUNT(*) AS n FROM jobs WHERE status='resuelto' AND resolved_at >= ?`, monthStartUtc),
     q(`SELECT COUNT(*) AS n FROM users WHERE role = 'pendiente' AND active = 1`),
+    // Se siguen mandando para la versión anterior de la pantalla (celulares que aún no se actualizan)
+    q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS amount FROM invoices WHERE kind='factura' AND status='pendiente'`),
+    q(`SELECT COALESCE(SUM(status='pendiente'),0) AS pendiente, COALESCE(SUM(status='en_atencion'),0) AS en_atencion FROM jobs`),
   ]);
   const m = month.results[0];
   const expenses = expRow.results[0].t;
@@ -736,6 +742,8 @@ async function dashboard(env) {
     activity: recent.results,
     counts: counts.results[0],
     pendingUsers: reqs.results[0].n,
+    pending: pending.results[0],
+    jobs: jobsOpen.results[0],
   });
 }
 

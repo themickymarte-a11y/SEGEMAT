@@ -47,6 +47,7 @@ h3 { font-size: .95rem; }
 
 /* ---------- layout ---------- */
 .app { display: grid; grid-template-columns: var(--nav-w) 1fr; min-height: 100dvh; }
+.app > div { min-width: 0; }
 .sidebar {
   position: sticky; top: 0; height: 100dvh; padding: 18px 12px; background: var(--surface);
   border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
@@ -70,7 +71,7 @@ h3 { font-size: .95rem; }
   width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .85rem;
   background: linear-gradient(135deg, var(--gold-2), var(--gold)); color: #111; flex: none;
 }
-main { padding: 28px clamp(16px, 3vw, 40px) 100px; max-width: 1200px; width: 100%; }
+main { padding: 28px clamp(16px, 3vw, 40px) 100px; max-width: 1200px; width: 100%; min-width: 0; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
 .page-head .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -410,6 +411,19 @@ dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(2px); }
   .kpis.six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
   .kpis.six .kpi { padding: 10px 9px; }
   .kpis.six .kpi .label { font-size: .68rem; line-height: 1.2; }
-  .kpis.six .kpi .value { font-size: .82rem; white-space: normal; overflow-wrap: anywhere; }
+  .kpis.six .kpi .value { font-size: .82rem; white-space: normal; }
   .kpis.six .kpi-sub { font-size: .62rem; }
 }
+@media (max-width: 600px) {
+  .scroll-tabs { display: flex; width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .scroll-tabs::-webkit-scrollbar { display: none; }
+  .scroll-tabs button { white-space: nowrap; flex: none; }
+}
+/* Celular: las pestañas se deslizan de lado en vez de salirse de la pantalla */
+@media (max-width: 600px) {
+  .tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { white-space: nowrap; flex: none; }
+  .kpi .btn { max-width: 100%; white-space: normal; }
+}
+@media (max-width: 600px) { .kpi .value { white-space: normal; } }
